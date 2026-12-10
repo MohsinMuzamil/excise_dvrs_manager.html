@@ -1,0 +1,33 @@
+/* Shared styles for the Dealer Portal and the customer tracking page */
+.p-top { background: var(--side); color: #fff; }
+.p-top-in { max-width: 1080px; margin: 0 auto; padding: 14px 20px; display: flex; align-items: center; gap: 12px; }
+.p-wrap { max-width: 1080px; margin: 0 auto; padding: 20px 20px 60px; }
+.p-hero { background: radial-gradient(900px 300px at 0% 0%, #134e4a 0%, var(--side) 70%); color: #fff; }
+.p-hero .p-wrap { padding-top: 26px; padding-bottom: 70px; }
+.p-hero h1 { font-size: 24px; font-weight: 800; }
+.p-hero p { color: #a9bccd; margin: 6px 0 0; }
+.p-lift { margin-top: -52px; }
+.p-cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.p-file { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; box-shadow: var(--shadow); cursor: pointer; transition: border-color .12s, transform .12s; }
+.p-file:hover { border-color: var(--brand-100); transform: translateY(-1px); }
+.p-file .top { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+.p-file h4 { font-size: 15px; font-weight: 700; }
+.p-file .meta { font-size: 12.5px; color: var(--text-3); margin-top: 2px; }
+.p-row { display: flex; justify-content: space-between; font-size: 12.5px; padding: 6px 0; border-top: 1px dashed var(--border); }
+.p-row:first-of-type { border-top: 0; }
+.p-row b { font-weight: 600; }
+
+.stepper { display: grid; grid-template-columns: repeat(var(--n, 7), 1fr); margin: 14px 0 6px; }
+.stepper .s { position: relative; text-align: center; font-size: 10.5px; color: var(--text-3); padding-top: 22px; line-height: 1.25; }
+.stepper .s::before { content: ""; position: absolute; top: 5px; left: 50%; transform: translateX(-50%); width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid #cfd7e0; z-index: 1; }
+.stepper .s::after { content: ""; position: absolute; top: 10px; left: -50%; width: 100%; height: 2px; background: #e2e8ee; }
+.stepper .s:first-child::after { display: none; }
+.stepper .s.done { color: var(--text-2); }
+.stepper .s.done::before { background: var(--brand); border-color: var(--brand); }
+.stepper .s.done::after { background: var(--brand); }
+.stepper .s.cur { color: var(--brand); font-weight: 700; }
+.stepper .s.cur::before { box-shadow: 0 0 0 4px var(--brand-100); }
+@media (max-width: 520px) { .stepper .s { font-size: 0; } .stepper .s.cur { font-size: 10.5px; } }
+
+.track-card { max-width: 640px; margin: 0 auto; }
+.big-status { font-size: 22px; font-weight: 800; letter-spacing: -.02em; }

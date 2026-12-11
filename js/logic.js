@@ -295,26 +295,90 @@ export function dealerCredit(dealerPayments, dealerName) {
     .reduce((s, p) => s + num(p?.creditDelta), 0));
 }
 
-// Money actually received in a period, by the date it came in:
-// advance taken at intake (file date), dealer payments (payment date) and
-// balance collected at handover (delivery date).
-export function cashReceived(records, dealerPayments, from = "", to = "") {
-  const fromDealer = new Map(); // record id → amount that came from dealer payments
-  let dealerCash = 0;
+// ---------- Cash book ----------
+// Every rupee that came in or went out, by the day it happened:
+//  in  — advance taken at intake (file date), dealer payments (payment date),
+//        balance collected at handover (delivery date)
+//  out — payments to the partner (payment date)
+// Govt fees for self-submitted files are not included (their payment date isn't recorded).
+export function cashEntries(records, dealerPayments, partnerPayments) {
+  const fromDealer = new Map(); // record id → part of advancePaid that came from dealer payments
+  const out = [];
   (dealerPayments || []).forEach((p) => {
-    if (p?.source === "manual_note") return;
-    (p.allocations || []).forEach((a) => fromDealer.set(a.recordId, (fromDealer.get(a.recordId) || 0) + num(a.amount)));
-    (p.reversedAllocations || []).forEach((a) => fromDealer.set(a.recordId, (fromDealer.get(a.recordId) || 0) - num(a.amount)));
-    if (inRange(p.date, from, to)) dealerCash += num(p.amount);
+    if (p?.source !== "manual_note") {
+      (p.allocations || []).forEach((a) => fromDealer.set(a.recordId, (fromDealer.get(a.recordId) || 0) + num(a.amount)));
+      (p.reversedAllocations || []).forEach((a) => fromDealer.set(a.recordId, (fromDealer.get(a.recordId) || 0) - num(a.amount)));
+    }
+    const amt = num(p?.amount);
+    if (amt && p.date) out.push({ date: p.date, kind: "dealer", label: `Dealer payment — ${p.dealerName || ""}${p.method ? ` (${p.method})` : ""}${amt < 0 ? " · reversal" : ""}`, in: amt, out: 0 });
   });
-  let intake = 0, handover = 0;
   (records || []).forEach((r) => {
     const own = Math.max(0, num(r.advancePaid) - Math.max(0, fromDealer.get(r.id) || 0));
-    if (own && inRange(r.receivingDate, from, to)) intake += own;
+    if (own && r.receivingDate) out.push({ date: r.receivingDate, kind: "intake", label: `Advance — ${r.fileId || ""} ${r.ownerName || ""}`.trim(), in: own, out: 0, recordId: r.id });
     const settled = num(r.cardDelivery?.balanceSettled);
-    if (settled && r.cardDelivery?.date && inRange(r.cardDelivery.date, from, to)) handover += settled;
+    if (settled && r.cardDelivery?.date) out.push({ date: r.cardDelivery.date, kind: "handover", label: `Balance at handover — ${r.fileId || ""} ${r.ownerName || ""}`.trim(), in: settled, out: 0, recordId: r.id });
   });
-  return { intake, dealer: dealerCash, handover, total: intake + dealerCash + handover };
+  (partnerPayments || []).forEach((p) => {
+    const amt = num(p?.amount);
+    if (amt && p.date) out.push({ date: p.date, kind: "partner", label: `Paid to partner${p.method ? ` (${p.method})` : ""}${p.note ? ` — ${p.note}` : ""}`, in: 0, out: amt });
+  });
+  return out.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+}
+
+// Day-by-day book from..to with running balance.
+// opening = { date, amount }: cash in the drawer at the start of that date.
+export function cashBook(entries, from, to, opening = {}) {
+  const openDate = opening?.date || "";
+  const counted = entries.filter((e) => !openDate || e.date >= openDate);
+  let bal = openDate ? num(opening.amount) : 0;
+  counted.filter((e) => from && e.date < from).forEach((e) => (bal += e.in - e.out));
+  const days = new Map();
+  counted.filter((e) => inRange(e.date, from, to) && !(from && e.date < from)).forEach((e) => {
+    if (!days.has(e.date)) days.set(e.date, { date: e.date, in: 0, out: 0, items: [] });
+    const d = days.get(e.date); d.in += e.in; d.out += e.out; d.items.push(e);
+  });
+  const startBalance = bal;
+  const list = [...days.values()].sort((a, b) => a.date.localeCompare(b.date)).map((d) => {
+    const open = bal; bal += d.in - d.out;
+    return { ...d, open, close: bal };
+  });
+  return { days: list, startBalance, endBalance: bal, totalIn: list.reduce((s, d) => s + d.in, 0), totalOut: list.reduce((s, d) => s + d.out, 0) };
+}
+
+// Money received in a period (used on the Earnings page).
+export function cashReceived(records, dealerPayments, from = "", to = "") {
+  const e = cashEntries(records, dealerPayments, []).filter((x) => inRange(x.date, from, to));
+  const sum = (k) => e.filter((x) => x.kind === k).reduce((s, x) => s + x.in, 0);
+  const intake = sum("intake"), dealer = sum("dealer"), handover = sum("handover");
+  return { intake, dealer, handover, total: intake + dealer + handover };
+}
+
+// ---------- Check totals ----------
+// Files whose money figures look wrong. Each problem: { level: "error"|"warn", text }.
+export function fileChecks(records, settings) {
+  const dups = new Set(duplicateFileIds(records));
+  const out = [];
+  records.forEach((r) => {
+    const probs = [];
+    const fee = num(r.totalFee), cost = totalCost(r);
+    const rawPaid = num(r.advancePaid) + num(r.cardDelivery?.balanceSettled);
+    if (dups.has(String(r.fileId || "").trim().toUpperCase())) probs.push({ level: "error", text: "File no. used on another file too" });
+    if (fee <= 0) probs.push({ level: "error", text: "Fee is 0" });
+    if (num(r.govtCost) <= 0) probs.push({ level: "error", text: "Govt cost is 0" });
+    if (fee > 0 && rawPaid > fee) probs.push({ level: "error", text: `Paid ${fmtRs(rawPaid - fee)} more than the fee` });
+    if (fee > 0 && cost > 0 && fee < cost) probs.push({ level: "warn", text: `Loss: fee is ${fmtRs(cost - fee)} below govt cost` });
+    if (!r.submittedBySelf && num(r.partnerPaid) > cost && cost > 0) probs.push({ level: "warn", text: `Partner paid ${fmtRs(num(r.partnerPaid) - cost)} more than govt cost` });
+    const tier = wattTier(motorWatts(r.makeModel, r.motorWatts), settings);
+    if (tier) {
+      const want = rateFromWatts(tier, r.hasDealer);
+      if (num(r.govtCost) < want.govtCost) probs.push({ level: "warn", text: `Electric bike (${tier.watts}W) — govt cost ${fmtRs(r.govtCost)}, watt rate says ${fmtRs(want.govtCost)}` });
+    }
+    if (r.hasDealer && !String(r.dealerName || "").trim()) probs.push({ level: "warn", text: "Marked as dealer file but no dealer name" });
+    else if (r.hasDealer && !r.dealerId) probs.push({ level: "warn", text: "Dealer not linked — file won't show in the Dealer Portal (open and save it)" });
+    if (isCompleted(r) && payment(r).due > 0) probs.push({ level: "warn", text: `Delivered with ${fmtRs(payment(r).due)} still due` });
+    if (probs.length) out.push({ rec: r, probs });
+  });
+  return out.sort((a, b) => b.probs.filter((p) => p.level === "error").length - a.probs.filter((p) => p.level === "error").length || compareFiles(a.rec, b.rec));
 }
 
 export function planPartnerAllocation(selected, amount) {

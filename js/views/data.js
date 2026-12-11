@@ -1,10 +1,13 @@
 // Import old data, export backups, and check records for bad CNIC / mobile.
 import * as L from "../logic.js";
-import { can, exportBackup, importBackup } from "../store.js";
+import { can, exportBackup, importBackup, saveSettings } from "../store.js";
+import { isEncryptedBackup, decryptBackup } from "../backup-crypto.js";
 import { esc, icon, toast, download, confirmBox } from "../ui.js";
 import { S, bindRowOpen } from "./common.js";
 
 export const title = "Data & backup";
+export const LAST_KEY = "dvrs_last_backup";
+export const lastDownload = () => { try { return localStorage.getItem(LAST_KEY) || ""; } catch { return ""; } };
 let lastResult = "";
 
 export function render(el) {
@@ -19,6 +22,9 @@ export function render(el) {
       <div class="card"><div class="card-h"><h3>${icon("download", "")} Backup</h3></div><div class="card-b">
         <p class="muted" style="margin-top:0">Everything is saved in the cloud automatically. A backup file is an extra copy you keep yourself.</p>
         <div class="row wrap"><button class="btn btn-primary" data-json>${icon("download")} Download full backup (JSON)</button><button class="btn" data-csv>Files as CSV (Excel)</button></div>
+        <p class="hint">Last downloaded in this browser: ${lastDownload() ? L.fmtDate(lastDownload()) : "never"}.</p>
+        ${can("admin") ? `<label class="check" style="margin-top:6px"><input type="checkbox" data-auto ${S().settings.autoBackupOn ? "checked" : ""}> Weekly email backup is set up (hides the backup reminder on the Dashboard)</label>` : ""}
+        <p class="hint">Weekly emailed backups open here too: choose the <b>.encrypted.json</b> file under Import and type the backup password.</p>
       </div></div>
     </div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>Data check — CNIC & mobile</h3><span class="badge ${issues.length ? "b-amber" : "b-green"}">${issues.length}</span></div>
@@ -27,7 +33,12 @@ export function render(el) {
         : `<div class="empty"><b>All CNICs and mobiles look correct</b></div>`}</div></div>`;
 
   bindRowOpen(el.querySelector("[data-rows]"));
-  el.querySelector("[data-json]").onclick = () => { download(`Excise_DVRS_Backup_${L.todayISO()}.json`, JSON.stringify(exportBackup(), null, 2)); toast("Backup downloaded"); };
+  el.querySelector("[data-json]").onclick = () => {
+    download(`Excise_DVRS_Backup_${L.todayISO()}.json`, JSON.stringify(exportBackup(), null, 2));
+    try { localStorage.setItem(LAST_KEY, L.todayISO()); } catch { /* private mode */ }
+    toast("Backup downloaded"); render(el);
+  };
+  el.querySelector("[data-auto]")?.addEventListener("change", async (e) => { await saveSettings({ ...S().settings, autoBackupOn: e.target.checked }); toast("Saved"); });
   el.querySelector("[data-csv]").onclick = () => {
     const rows = [["File no", "Received", "Owner", "Father", "CNIC", "Mobile", "Dealer", "Make/model", "Plate", "Engine", "Chassis", "File status", "Card status", "Fee", "Paid", "Due"]];
     S().records.forEach((r) => { const t = L.tracking(r), p = L.payment(r); rows.push([r.fileId, r.receivingDate, r.ownerName, r.fatherName, r.cnic, r.mobile, r.hasDealer ? r.dealerName : "", r.makeModel, r.plateNo, r.engineNo, r.chassisNo, t.fileStatus, t.cardStatus, p.fee, p.paid, p.due]); });
@@ -41,6 +52,18 @@ export function render(el) {
     const box = el.querySelector("[data-preview]");
     let data;
     try { data = JSON.parse(await file.text()); } catch { box.innerHTML = `<div class="alert red">That file is not valid JSON.</div>`; return; }
+    if (isEncryptedBackup(data)) {
+      const locked = data;
+      box.innerHTML = `<div class="section"><p style="margin-top:0">This is a <b>password-protected</b> backup${locked.createdAt ? ` from ${esc(L.fmtDate(String(locked.createdAt).slice(0, 10)))}` : ""}${locked.counts ? ` (${locked.counts.files} files)` : ""}.</p>
+        <form class="row wrap" data-unlock><input class="input" type="password" name="pass" placeholder="Backup password" style="width:240px" autocomplete="off"><button class="btn btn-primary">Open</button></form></div>`;
+      await new Promise((resolve) => {
+        const f = box.querySelector("[data-unlock]");
+        f.onsubmit = async (e) => {
+          e.preventDefault();
+          try { data = await decryptBackup(locked, f.pass.value); resolve(); } catch (err) { toast(err.message, true); f.pass.select(); }
+        };
+      });
+    }
     if (!Array.isArray(data.records)) { box.innerHTML = `<div class="alert red">No records found — is this an Excise DVRS backup file?</div>`; return; }
     const existing = new Set(S().records.map((r) => r.id));
     const upd = data.records.filter((r) => existing.has(r.id)).length;

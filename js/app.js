@@ -3,6 +3,7 @@
 import { DEMO_MODE, APP_VERSION } from "./config.js";
 import { store, start, stop, subscribe, can, role, ROLES } from "./store.js";
 import { esc, icon, toast, openModal, setRevealed, isRevealed } from "./ui.js";
+import * as L from "./logic.js";
 
 const { backend } = DEMO_MODE ? await import("./backend-demo.js") : await import("./backend-supabase.js");
 window.__backend = backend;
@@ -19,7 +20,9 @@ const ROUTES = [
   { group: "Money", perm: "money" },
   { path: "dealers", label: "Dealers", icon: "dealers", mod: "./views/dealers.js" },
   { path: "partner", label: "Partner khata", icon: "partner", mod: "./views/partner.js", perm: "money" },
+  { path: "cashbook", label: "Cash book", icon: "clock", mod: "./views/cashbook.js", perm: "money" },
   { path: "reports", label: "Earnings", icon: "reports", mod: "./views/reports.js", perm: "money" },
+  { path: "checks", label: "Check totals", icon: "check", mod: "./views/checks.js", perm: "money", warn: true, count: () => L.fileChecks(store.state.records, store.state.settings).filter((x) => x.probs.some((p) => p.level === "error")).length },
   { group: "Setup" },
   { path: "prices", label: "Price list", icon: "prices", mod: "./views/prices.js", perm: "money" },
   { path: "settings", label: "Settings", icon: "settings", mod: "./views/settings.js", perm: "admin" },

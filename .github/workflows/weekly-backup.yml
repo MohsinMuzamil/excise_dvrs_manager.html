@@ -1,0 +1,52 @@
+# Weekly backup of all Excise DVRS data, emailed to you as a password-protected file.
+# Setup steps are in README.md → "Weekly automatic backup".
+name: Weekly backup
+
+on:
+  schedule:
+    - cron: "13 21 * * 6"   # every Sunday 02:13 Pakistan time
+  workflow_dispatch:         # "Run workflow" button for a backup right now
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    env:
+      MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download and lock the data
+        run: node .github/backup/backup.mjs
+        env:
+          BACKUP_EMAIL: ${{ secrets.BACKUP_EMAIL }}
+          BACKUP_PASSWORD: ${{ secrets.BACKUP_PASSWORD }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+
+      - name: Keep a copy on GitHub (90 days, still password-protected)
+        uses: actions/upload-artifact@v7
+        with:
+          name: excise-dvrs-backup
+          path: backup-out/*.encrypted.json
+          retention-days: 90
+
+      - name: Email the backup
+        if: ${{ env.MAIL_USERNAME != '' }}
+        uses: dawidd6/action-send-mail@v24
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          from: Excise DVRS Backup <${{ secrets.MAIL_USERNAME }}>
+          to: ${{ secrets.MAIL_TO }}
+          subject: Excise DVRS weekly backup
+          body: file://backup-out/summary.txt
+          attachments: backup-out/*.encrypted.json

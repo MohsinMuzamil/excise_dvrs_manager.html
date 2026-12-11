@@ -241,6 +241,36 @@ export async function changeDealerLogin({ dealer, email, password = "" }) {
 }
 
 // ---------- Dealer payments ----------
+// What the dealer sees in the portal about their account: credit and payment
+// history (dates, amounts, files paid). Staff notes are not included.
+export function dealerAccountDoc(dealerName, payments = S().dealerPayments) {
+  const d = dealerByName(dealerName);
+  if (!d?.id) return null;
+  const key = String(dealerName).trim().toLowerCase();
+  const mine = payments.filter((p) => String(p.dealerName || "").trim().toLowerCase() === key && p.source !== "manual_note")
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)) || L.num(b.createdAt) - L.num(a.createdAt));
+  return {
+    id: `acct-${d.id}`, dealerKey: d.id, kind: "account",
+    credit: L.dealerCredit(payments, dealerName),
+    payments: mine.slice(0, 200).map((p) => ({
+      date: p.date, amount: L.num(p.amount), method: p.method || "",
+      files: (p.allocations || []).map((a) => ({ fileId: a.fileId, amount: L.num(a.amount) })),
+      reversed: !!p.reversed, reversal: p.source === "reversal",
+    })),
+    updatedAt: Date.now(),
+  };
+}
+const accountWrite = (name, payments) => { const doc = dealerAccountDoc(name, payments); return doc ? [["dealerView", doc]] : []; };
+
+// Refresh a dealer's portal account copy (e.g. for payments made before this feature).
+const synced = new Set();
+export async function syncDealerAccount(dealerName) {
+  const key = String(dealerName || "").trim().toLowerCase();
+  if (!key || synced.has(key)) return;
+  synced.add(key);
+  const w = accountWrite(dealerName, S().dealerPayments);
+  if (w.length) await backend.putMany(w).catch((e) => { synced.delete(key); console.warn("Portal account sync failed", e); });
+}
 export async function receiveDealerPayment({ dealerName, amount, date, method, note, autoAllocate = true }) {
   amount = L.num(amount);
   const writes = [];
@@ -270,6 +300,7 @@ export async function receiveDealerPayment({ dealerName, amount, date, method, n
     note: (note || (amount ? "Payment received" : "Credit applied")) + extraNote, source: autoAllocate ? "manual" : "manual_note", allocations, creditDelta,
   }, true);
   writes.push(["dealerPayments", entry]);
+  writes.push(...accountWrite(dealerName, [...S().dealerPayments, entry]));
   await backend.putMany(writes);
   return entry;
 }
@@ -291,6 +322,8 @@ export async function reverseDealerPayment(entry) {
     creditDelta: -L.num(entry.creditDelta), // undo the credit this payment added or used
   }, true)]);
   writes.push(["dealerPayments", { ...entry, reversed: true }]);
+  const after = S().dealerPayments.map((p) => (p.id === entry.id ? { ...entry, reversed: true } : p)).concat(writes.filter(([c, o]) => c === "dealerPayments" && o.source === "reversal").map(([, o]) => o));
+  writes.push(...accountWrite(entry.dealerName, after));
   await backend.putMany(writes);
 }
 

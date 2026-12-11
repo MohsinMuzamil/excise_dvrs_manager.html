@@ -1,5 +1,5 @@
 import * as L from "../logic.js";
-import { store, can, saveDealer, deleteDealer, receiveDealerPayment, reverseDealerPayment, createDealerLogin, changeDealerLogin, dealerByName } from "../store.js";
+import { store, can, saveDealer, deleteDealer, receiveDealerPayment, reverseDealerPayment, createDealerLogin, changeDealerLogin, dealerByName, syncDealerAccount } from "../store.js";
 import { esc, icon, openModal, toast, confirmBox, printHtml, busy } from "../ui.js";
 import { recordTable, bindRowOpen, S, sendDealerMessage, docHead, composeWhatsApp, dealerMobile } from "./common.js";
 
@@ -136,6 +136,7 @@ function renderLedger(el, name, params) {
 
   bindRowOpen(el.querySelector("[data-rows]"));
   el.querySelectorAll("[data-uprows]").forEach(bindRowOpen);
+  if (money && d.id && pays.length) syncDealerAccount(name); // keep the Dealer Portal's payment list up to date
   const repGo = () => { const p = new URLSearchParams(params); p.delete("id"); p.set("rf", el.querySelector("[data-rf]").value); p.set("rt", el.querySelector("[data-rt]").value); location.hash = `#/dealers/${encodeURIComponent(name)}?${p}`; };
   el.querySelector("[data-rf]").onchange = repGo;
   el.querySelector("[data-rt]").onchange = repGo;

@@ -2,6 +2,7 @@ import * as L from "../logic.js";
 import { store, can } from "../store.js";
 import { esc, icon, priv, isRevealed } from "../ui.js";
 import { recordTable, bindRowOpen, S } from "./common.js";
+import { lastDownload } from "./data.js";
 
 export const title = "Dashboard";
 
@@ -12,7 +13,12 @@ export function render(el) {
   const stuck = active.filter((r) => L.stuckInfo(r, settings));
   const ready = records.filter(L.isReadyForPickup);
   const cardsReady = records.filter((r) => L.tracking(r).cardStatus === "Received at Office");
-  const pendingDue = records.reduce((s, r) => s + L.payment(r).due, 0);
+  const dealerCredit = (S().dealerPayments || []).reduce((s, p) => s + L.num(p.creditDelta), 0);
+  const pendingDue = records.reduce((s, r) => s + L.payment(r).due, 0) - dealerCredit;
+  const wrongTotals = can("money") ? L.fileChecks(records, settings).filter((x) => x.probs.some((p) => p.level === "error")).length : 0;
+  const last = lastDownload();
+  const backupDays = last ? L.daysBetween(last) : null;
+  const needBackup = can("admin") && !settings.autoBackupOn && (backupDays === null || backupDays > 7);
   const net = records.reduce((s, r) => s + L.profitBreakdown(r).finalProfit, 0); // fee − govt cost
   const partnerDue = records.filter((r) => L.isOwedToPartner(r, settings)).reduce((s, r) => s + L.partnerBreakdown(r).due, 0);
   const partnerNet = Math.max(0, partnerDue - L.partnerAdvance(partnerPayments));
@@ -26,6 +32,8 @@ export function render(el) {
 
   el.innerHTML = `
     ${stuck.length ? `<div class="alert red" style="margin-bottom:14px;align-items:center">${icon("alert")}<span><b>${stuck.length}</b> file(s) stuck longer than ${settings.stuckDaysThreshold} days.</span><span class="spacer"></span><a class="btn btn-sm" href="#/files?tab=Stuck">Show</a></div>` : ""}
+    ${wrongTotals ? `<div class="alert amber" style="margin-bottom:14px;align-items:center">${icon("alert")}<span><b>${wrongTotals}</b> file(s) have wrong money figures (fee 0, cost 0, overpaid or same file no.).</span><span class="spacer"></span><a class="btn btn-sm" href="#/checks">Check totals</a></div>` : ""}
+    ${needBackup ? `<div class="alert amber" style="margin-bottom:14px;align-items:center">${icon("download")}<span>${backupDays === null ? "No backup downloaded in this browser yet." : `Last backup was ${backupDays} days ago.`} The free Supabase plan keeps no backups for you.</span><span class="spacer"></span><a class="btn btn-sm" href="#/data">Back up now</a></div>` : ""}
     <div class="grid g4">
       <div class="stat"><div class="label">Active files</div><div class="value">${active.length}</div><div class="foot">${records.length} total · ${receivedToday} received today</div></div>
       <div class="stat"><div class="label">Ready for pickup</div><div class="value" style="color:var(--brand)">${ready.length}</div><div class="foot">${cardsReady.length} smart card(s) at office</div></div>

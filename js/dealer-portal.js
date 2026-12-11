@@ -9,7 +9,7 @@ import { fmtDate, fmtRs, FILE_STEPS } from "./logic.js";
 
 const { backend } = DEMO_MODE ? await import("./backend-demo.js") : await import("./backend-supabase.js");
 const root = document.getElementById("app");
-let me = null, files = [], tab = "pending", q = "", unsub = null;
+let me = null, files = [], account = null, tab = "pending", q = "", unsub = null;
 
 const CARD_STEPS = ["Not Yet Issued", "In Excise", "In Transit (Post)", "Received at Office", "Delivered to Client"];
 const CARD_LABEL = { "Not Yet Issued": "Not issued", "In Excise": "At Excise", "In Transit (Post)": "In post", "Received at Office": "Ready", "Delivered to Client": "Collected" };
@@ -31,6 +31,7 @@ const TABS = [
   ["noplate", "Waiting for plate", (f) => !f.plateAssigned],
   ["done", "Completed", isDone],
   ["all", "All records", () => true],
+  ["payments", "Payments & balance", null],
 ];
 
 // ---------- Login ----------
@@ -61,10 +62,12 @@ function showLogin(msg = "") {
 function render() {
   const T = TABS.find((t) => t[0] === tab) || TABS[0];
   const s = q.trim().toLowerCase();
-  const list = files.filter(T[2]).filter((f) => !s || [f.fileId, f.ownerName, f.makeModel, f.plateNo, f.engineNo, f.chassisNo].some((v) => String(v || "").toLowerCase().includes(s)))
+  const list = (T[2] ? files.filter(T[2]) : []).filter((f) => !s || [f.fileId, f.ownerName, f.makeModel, f.plateNo, f.engineNo, f.chassisNo].some((v) => String(v || "").toLowerCase().includes(s)))
     .sort((a, b) => String(b.receivingDate).localeCompare(String(a.receivingDate)));
   const count = (fn) => files.filter(fn).length;
-  const due = files.reduce((a, f) => a + (Number(f.due) || 0), 0);
+  const filesDue = files.reduce((a, f) => a + (Number(f.due) || 0), 0);
+  const credit = Number(account?.credit) || 0;
+  const due = filesDue - credit;
 
   root.innerHTML = `<div class="p-hero"><div class="p-top-in">
       <div class="brand" style="padding:0"><div class="brand-mark">DVR</div><div><div class="brand-name">Dealer Portal</div><div class="brand-sub">Excise DVR Services</div></div></div>
@@ -75,23 +78,40 @@ function render() {
         <div class="stat"><div class="label">Total records</div><div class="value">${files.length}</div><div class="foot">${count(isDone)} completed</div></div>
         <div class="stat"><div class="label">Pending</div><div class="value" style="color:var(--amber)">${count((f) => !isDone(f))}</div><div class="foot">${count((f) => !f.plateAssigned)} waiting for plate no.</div></div>
         <div class="stat"><div class="label">Ready to collect</div><div class="value" style="color:var(--brand)">${count(isReady)}</div><div class="foot">${count((f) => f.cardStatus === "Received at Office")} smart card(s)</div></div>
-        <div class="stat"><div class="label">Balance due</div><div class="value">${fmtRs(due)}</div><div class="foot">${count(cardMoving)} card(s) on the way / ready</div></div>
+        <div class="stat click" data-tab="payments"><div class="label">Balance due</div><div class="value" style="color:${due > 0 ? "var(--amber)" : "var(--green)"}">${fmtRs(Math.max(0, due))}</div><div class="foot">${credit > 0 ? `Advance credit ${fmtRs(credit)} · ` : ""}<span style="color:var(--brand);font-weight:600">See payments →</span></div></div>
       </div>
       ${count(isReady) ? `<div class="alert green" style="margin-top:14px">${icon("check")}<span><b>${count(isReady)}</b> item(s) are ready. Please come to the office to collect them.</span></div>` : ""}
       <div class="row wrap" style="margin:18px 0 12px">
-        <div class="tabs">${TABS.map(([k, l, fn]) => `<button class="tab ${k === tab ? "active" : ""}" data-tab="${k}">${l}<span class="c">${count(fn)}</span></button>`).join("")}</div>
+        <div class="tabs">${TABS.map(([k, l, fn]) => `<button class="tab ${k === tab ? "active" : ""}" data-tab="${k}">${l}${fn ? `<span class="c">${count(fn)}</span>` : ""}</button>`).join("")}</div>
         <span class="spacer"></span>
-        <div class="search" style="width:260px">${icon("search")}<input class="input" data-q placeholder="Search name, file, engine, plate…" value="${esc(q)}"></div>
+        ${T[2] ? `<div class="search" style="width:260px">${icon("search")}<input class="input" data-q placeholder="Search name, file, engine, plate…" value="${esc(q)}"></div>` : ""}
       </div>
-      ${list.length ? `<div class="p-cards">${list.map(card).join("")}</div>` : `<div class="card"><div class="empty"><b>Nothing here</b>${q ? "No match for your search." : ""}</div></div>`}
+      ${!T[2] ? paymentsView(filesDue, credit) : list.length ? `<div class="p-cards">${list.map(card).join("")}</div>` : `<div class="card"><div class="empty"><b>Nothing here</b>${q ? "No match for your search." : ""}</div></div>`}
       <p class="hint" style="text-align:center;margin-top:24px">This portal is view-only. For any change, please contact the office.</p>
     </div>`;
 
   root.querySelector("[data-out]").onclick = () => backend.signOut();
   root.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { tab = b.dataset.tab; render(); }));
   const qi = root.querySelector("[data-q]");
-  qi.oninput = () => { q = qi.value; render(); const n = root.querySelector("[data-q]"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
+  if (qi) qi.oninput = () => { q = qi.value; render(); const n = root.querySelector("[data-q]"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
   root.querySelectorAll("[data-open]").forEach((c) => (c.onclick = () => details(files.find((f) => f.id === c.dataset.open))));
+}
+
+function paymentsView(filesDue, credit) {
+  const unpaid = files.filter((f) => Number(f.due) > 0).sort((a, b) => String(a.receivingDate).localeCompare(String(b.receivingDate)));
+  const pays = account?.payments || [];
+  return `<div class="grid g2" style="align-items:start">
+    <div class="card"><div class="card-h"><h3>Files with balance due</h3></div><div class="card-b flush">
+      ${unpaid.length ? `<div class="table-wrap"><table class="t"><thead><tr><th>File</th><th>Owner</th><th class="num">Fee</th><th class="num">Paid</th><th class="num">Due</th></tr></thead><tbody>
+      ${unpaid.map((f) => `<tr><td><div class="cell-main">${esc(f.fileId)}</div><div class="cell-sub">${fmtDate(f.receivingDate)}</div></td><td>${esc(f.ownerName)}</td><td class="num">${fmtRs(f.fee)}</td><td class="num">${fmtRs(f.paid)}</td><td class="num"><b>${fmtRs(f.due)}</b></td></tr>`).join("")}
+      </tbody><tfoot><tr><th colspan="4">Total due on files</th><th class="num">${fmtRs(filesDue)}</th></tr>
+      ${credit ? `<tr><th colspan="4">${credit > 0 ? "Less: advance credit" : "Add: extra owed"}</th><th class="num">${fmtRs(Math.abs(credit))}</th></tr><tr><th colspan="4">Balance due</th><th class="num">${fmtRs(Math.max(0, filesDue - credit))}</th></tr>` : ""}</tfoot></table></div>`
+        : `<div class="empty"><b>Nothing due</b>${credit > 0 ? `You have ${fmtRs(credit)} advance credit.` : "All your files are paid."}</div>`}</div></div>
+    <div class="card"><div class="card-h"><h3>Payments received from you</h3></div><div class="card-b flush">
+      ${pays.length ? `<div class="table-wrap"><table class="t"><thead><tr><th>Date</th><th>Method</th><th>Paid for</th><th class="num">Amount</th></tr></thead><tbody>
+      ${pays.map((p) => `<tr><td>${fmtDate(p.date)}</td><td>${esc(p.method)}</td><td>${p.reversal ? "Correction (reversed)" : (p.files || []).map((x) => `${esc(x.fileId)} ${fmtRs(x.amount)}`).join(" · ") || "Advance"}${p.reversed ? ' <span class="badge b-gray">reversed</span>' : ""}</td>
+        <td class="num" style="color:${p.amount < 0 ? "var(--red)" : "inherit"}">${fmtRs(p.amount)}</td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty"><b>No payments recorded yet</b></div>`}</div></div></div>`;
 }
 
 function card(f) {
@@ -136,6 +156,10 @@ backend.onAuth((user) => {
     return;
   }
   me = user;
-  unsub = backend.listenWhere("dealerView", "dealerKey", user.profile.dealerId, (list) => { files = list; render(); }, (e) => console.warn(e));
+  unsub = backend.listenWhere("dealerView", "dealerKey", user.profile.dealerId, (list) => {
+    account = list.find((x) => x.kind === "account") || null;
+    files = list.filter((x) => x.kind !== "account");
+    render();
+  }, (e) => console.warn(e));
   render();
 });

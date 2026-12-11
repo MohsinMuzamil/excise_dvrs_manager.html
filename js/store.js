@@ -56,7 +56,7 @@ export function start(be, user) {
       store.state.priceList = data.priceList?.items?.length ? data.priceList.items : L.DEFAULT_PRICE_LIST.map((p) => ({ ...p }));
       if (!data.settings && can("admin")) seedConfig();
     } else if (col === "records") {
-      store.state.records = data.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      store.state.records = data.sort(L.compareFiles); // newest date, then highest file no.
     } else if (col === "dealers") {
       store.state.dealers = data.sort((a, b) => String(a.name).localeCompare(String(b.name)));
     } else {
@@ -246,22 +246,28 @@ export async function receiveDealerPayment({ dealerName, amount, date, method, n
   const writes = [];
   let allocations = [];
   let extraNote = "";
+  let creditDelta = 0;
   if (autoAllocate) {
-    const { plan, applied, extra } = L.planDealerAllocation(S().records, dealerName, amount);
+    // Unused credit from earlier overpayments is used first, then the new money.
+    const credit = Math.max(0, L.dealerCredit(S().dealerPayments, dealerName));
+    const { plan, applied, extra } = L.planDealerAllocation(S().records, dealerName, amount + credit);
     allocations = plan;
+    const creditUsed = Math.min(credit, applied);
+    creditDelta = extra - credit; // + new credit kept, − credit used up
+    if (creditUsed > 0) extraNote += ` (credit ${L.fmtRs(creditUsed)} used)`;
     plan.forEach((a) => {
       const rec = structuredClone(getRecord(a.recordId));
       rec.advancePaid = L.num(rec.advancePaid) + a.amount;
       L.logStatus(rec, `Dealer payment ${L.fmtRs(a.amount)} applied (${a.outcome})`, who());
       writes.push(...recordWrites(stamp(rec)));
     });
-    if (extra > 0) extraNote = ` (${L.fmtRs(applied)} applied; ${L.fmtRs(extra)} extra)`;
+    if (extra > 0) extraNote += ` (${L.fmtRs(extra)} kept as credit)`;
   } else {
     extraNote = " [note only — balances unchanged]";
   }
   const entry = stamp({
     id: L.uid("pay"), dealerName, date: date || L.todayISO(), amount, method: method || "Cash",
-    note: (note || "Payment received") + extraNote, source: autoAllocate ? "manual" : "manual_note", allocations,
+    note: (note || (amount ? "Payment received" : "Credit applied")) + extraNote, source: autoAllocate ? "manual" : "manual_note", allocations, creditDelta,
   }, true);
   writes.push(["dealerPayments", entry]);
   await backend.putMany(writes);
@@ -281,7 +287,8 @@ export async function reverseDealerPayment(entry) {
   writes.push(["dealerPayments", stamp({
     id: L.uid("pay"), dealerName: entry.dealerName, date: L.todayISO(), amount: -L.num(entry.amount),
     method: entry.method, note: `Reversal of payment on ${L.fmtDate(entry.date)}`, source: "reversal",
-    reversalOf: entry.id, allocations: [],
+    reversalOf: entry.id, allocations: [], reversedAllocations: entry.allocations || [],
+    creditDelta: -L.num(entry.creditDelta), // undo the credit this payment added or used
   }, true)]);
   writes.push(["dealerPayments", { ...entry, reversed: true }]);
   await backend.putMany(writes);
@@ -290,7 +297,11 @@ export async function reverseDealerPayment(entry) {
 // ---------- Partner payments ----------
 export async function payPartner({ recordIds, amount, date, method, note }) {
   const selected = recordIds.map(getRecord).filter(Boolean);
-  const { plan, applied, surplus } = L.planPartnerAllocation(selected, amount);
+  amount = L.num(amount);
+  // Advance already with the partner is used first, then the new money.
+  const advance = L.partnerAdvance(S().partnerPayments);
+  const { plan, applied, surplus } = L.planPartnerAllocation(selected, amount + advance);
+  const advanceUsed = Math.min(advance, applied);
   const writes = [];
   plan.forEach((a) => {
     const rec = structuredClone(getRecord(a.recordId));
@@ -301,15 +312,15 @@ export async function payPartner({ recordIds, amount, date, method, note }) {
   const paidN = plan.filter((p) => p.outcome === "Paid").length;
   const partN = plan.length - paidN;
   const auto = applied > 0
-    ? `Payment for ${paidN} file(s)${partN ? `, ${partN} partial` : ""}${surplus > 0 ? ` + ${L.fmtRs(surplus)} advance` : ""}`
+    ? `Payment for ${paidN} file(s)${partN ? `, ${partN} partial` : ""}${advanceUsed > 0 ? ` (advance ${L.fmtRs(advanceUsed)} used)` : ""}${surplus > 0 ? ` + ${L.fmtRs(surplus)} advance` : ""}`
     : "Advance payment to partner";
   writes.push(["partnerPayments", stamp({
     id: L.uid("ppay"), partnerName: S().settings.partnerName || "Partner", date: date || L.todayISO(),
-    amount: L.num(amount), appliedAmount: applied, advanceDelta: surplus, method: method || "Cash",
+    amount, appliedAmount: applied, advanceDelta: surplus - advance, advanceUsed, method: method || "Cash",
     note: note || auto, source: applied > 0 ? "bulk" : "advance", allocations: plan,
   }, true)]);
   await backend.putMany(writes);
-  return { plan, applied, surplus };
+  return { plan, applied, surplus, advanceUsed };
 }
 
 // ---------- Messages ----------

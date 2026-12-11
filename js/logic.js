@@ -222,7 +222,7 @@ export function profitBreakdown(rec) {
   return {
     fee, expectedCost, self, partnerPaid, costUsed,
     stillOwedToPartner: self ? 0 : Math.max(0, expectedCost - partnerPaid),
-    profitUsingPartnerPaid: fee - costUsed,
+    profitUsingPartnerPaid: fee - costUsed, // kept for old screens; NOT real profit
     finalProfit: fee - expectedCost,
   };
 }
@@ -281,8 +281,40 @@ export function partnerBreakdown(rec) {
   return { owed, paid, due, payStatus };
 }
 
+// Advance credit with the partner. Every payment stores how much it added to
+// (+) or used from (−) the advance, so this is just the running total.
 export function partnerAdvance(partnerPayments) {
   return Math.max(0, Math.round((partnerPayments || []).reduce((s, p) => s + num(p?.advanceDelta), 0)));
+}
+
+// A dealer's unused credit (overpayments), same idea as partnerAdvance.
+export function dealerCredit(dealerPayments, dealerName) {
+  const key = String(dealerName || "").trim().toLowerCase();
+  return Math.round((dealerPayments || [])
+    .filter((p) => String(p?.dealerName || "").trim().toLowerCase() === key)
+    .reduce((s, p) => s + num(p?.creditDelta), 0));
+}
+
+// Money actually received in a period, by the date it came in:
+// advance taken at intake (file date), dealer payments (payment date) and
+// balance collected at handover (delivery date).
+export function cashReceived(records, dealerPayments, from = "", to = "") {
+  const fromDealer = new Map(); // record id → amount that came from dealer payments
+  let dealerCash = 0;
+  (dealerPayments || []).forEach((p) => {
+    if (p?.source === "manual_note") return;
+    (p.allocations || []).forEach((a) => fromDealer.set(a.recordId, (fromDealer.get(a.recordId) || 0) + num(a.amount)));
+    (p.reversedAllocations || []).forEach((a) => fromDealer.set(a.recordId, (fromDealer.get(a.recordId) || 0) - num(a.amount)));
+    if (inRange(p.date, from, to)) dealerCash += num(p.amount);
+  });
+  let intake = 0, handover = 0;
+  (records || []).forEach((r) => {
+    const own = Math.max(0, num(r.advancePaid) - Math.max(0, fromDealer.get(r.id) || 0));
+    if (own && inRange(r.receivingDate, from, to)) intake += own;
+    const settled = num(r.cardDelivery?.balanceSettled);
+    if (settled && r.cardDelivery?.date && inRange(r.cardDelivery.date, from, to)) handover += settled;
+  });
+  return { intake, dealer: dealerCash, handover, total: intake + dealerCash + handover };
 }
 
 export function planPartnerAllocation(selected, amount) {
@@ -317,28 +349,43 @@ export function rateFromCategory(cat, isDealer) {
   return { baseRate: govt + service, govtCost: actualCost, service };
 }
 
+// One rule for every vehicle: watts known → watt rate; otherwise price-list category.
+export function rateForVehicle(makeText, wattsVal, priceList, settings, isDealer) {
+  const watts = motorWatts(makeText, wattsVal);
+  const tier = wattTier(watts, settings);
+  if (tier) return { kind: "watts", tier, ...rateFromWatts(tier, isDealer) };
+  const cat = inferCategory(makeText, 0, priceList);
+  if (cat) return { kind: "category", cat, ...rateFromCategory(cat, isDealer) };
+  return null;
+}
+
 export function rateFromWatts(tier, isDealer) {
   const baseRate = isDealer ? Math.max(0, tier.rate - 500) : tier.rate;
   return { baseRate, govtCost: Math.max(0, baseRate - (isDealer ? 0 : 500)) };
 }
 
+// Motor watts for an electric bike: the Watts field, or "1500W" written in the make/model.
+export function motorWatts(makeText, wattsVal) {
+  const w = num(wattsVal);
+  if (w > 0) return w;
+  const m = String(makeText || "").match(/\b(\d{3,5})\s*w(att)?s?\b/i);
+  return m ? Number(m[1]) : 0;
+}
+
+// Price-list category for a PETROL vehicle. Electric bikes (watts known) use the
+// watt rates in Settings instead — see rateForVehicle().
 export function inferCategory(makeText, wattsVal, priceList) {
   const make = String(makeText || "").trim().toLowerCase();
-  let watts = num(wattsVal);
   if (make) {
     const exact = priceList.find((c) => c.label.toLowerCase() === make);
     if (exact) return exact;
   }
-  if (!watts && make) {
-    const m = make.match(/\b(1000|1200|1500|2000|2500|3000)\s*w\b/i) || make.match(/\b(1000|1200|1500|2000)\s*cc\b/i);
-    if (m) watts = Number(m[1]);
-  }
-  if (watts > 0 && watts <= 2000) {
-    const key = [1000, 1200, 1500, 2000].find((t) => watts <= t);
-    const cat = key && priceList.find((c) => c.label.toLowerCase().includes(String(key)) || c.id.toLowerCase().includes(String(key)));
+  if (!make) return null;
+  const cc = make.match(/\b(1000|1200|1500|2000)\s*cc\b/i);
+  if (cc) {
+    const cat = priceList.find((c) => c.label.toLowerCase().includes(cc[1]) || c.id.toLowerCase().includes(cc[1]));
     if (cat) return cat;
   }
-  if (!make) return null;
   const find = (id, kws) => priceList.find((c) => c.id.toLowerCase() === id) || priceList.find((c) => kws.some((k) => c.label.toLowerCase().includes(k)));
   if (/(cg\s*125|honda\s*125|\b125\b)/.test(make)) return find("cat-honda125", ["125"]);
   if (/(honda|cd\s*70|cd70|dream|pridor)/.test(make)) return find("cat-honda70", ["honda", "cd70", "pridor", "dream"]);
@@ -369,6 +416,29 @@ export function dataIssues(rec) {
   if (!rec.cnicPending && !checkCnic(rec.cnic).valid) issues.push(rec.cnic ? "Wrong CNIC" : "CNIC missing");
   if (!checkMobile(rec.mobile).valid) issues.push(rec.mobile ? "Wrong mobile" : "Mobile missing");
   return issues;
+}
+
+// ---------- File order ----------
+// Number at the end of a file no. ("DVR-2026-045" → 2026045, "123" → 123).
+export function fileNoValue(fileId) {
+  const s = String(fileId || "");
+  const m = s.match(/(\d{4})\D+(\d+)\s*$/);
+  if (m) return Number(m[1]) * 1e6 + Number(m[2]);
+  const n = s.match(/(\d+)\s*$/);
+  return n ? Number(n[1]) : 0;
+}
+// Newest first: receiving date, then file number, then time created.
+export function compareFiles(a, b) {
+  return String(b.receivingDate || "").localeCompare(String(a.receivingDate || ""))
+    || fileNoValue(b.fileId) - fileNoValue(a.fileId)
+    || String(b.fileId || "").localeCompare(String(a.fileId || ""))
+    || (num(b.createdAt) - num(a.createdAt));
+}
+// File numbers used on more than one record.
+export function duplicateFileIds(records) {
+  const seen = new Map();
+  records.forEach((r) => { const k = String(r.fileId || "").trim().toUpperCase(); if (k) seen.set(k, (seen.get(k) || 0) + 1); });
+  return [...seen].filter(([, n]) => n > 1).map(([k]) => k);
 }
 
 // ---------- IDs & misc ----------

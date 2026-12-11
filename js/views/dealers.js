@@ -1,5 +1,5 @@
 import * as L from "../logic.js";
-import { store, can, saveDealer, deleteDealer, receiveDealerPayment, reverseDealerPayment, createDealerLogin, dealerByName } from "../store.js";
+import { store, can, saveDealer, deleteDealer, receiveDealerPayment, reverseDealerPayment, createDealerLogin, changeDealerLogin, dealerByName } from "../store.js";
 import { esc, icon, openModal, toast, confirmBox, printHtml, busy } from "../ui.js";
 import { recordTable, bindRowOpen, S, sendDealerMessage, docHead, composeWhatsApp, dealerMobile } from "./common.js";
 
@@ -56,11 +56,34 @@ function portalAccess(d) {
   const m = openModal({
     title: `Dealer portal login — ${esc(d.name)}`,
     body: d.portalEmail
-      ? `<div class="alert green">This dealer can log in at <b>dealer.html</b> with <b>${esc(d.portalEmail)}</b>.</div><p class="hint">To block access, disable the login under Users & access.</p>`
+      ? `<div class="alert green">This dealer can log in at <b>dealer.html</b> with <b>${esc(d.portalEmail)}</b>.</div><p class="hint">To block access, disable the login under Users & access.</p>
+      <div class="hidden" data-edit-box><form class="stack" data-ef>
+        <label class="field"><span>New login email</span><input class="input" type="email" name="email" required value="${esc(d.portalEmail)}"></label>
+        <label class="field"><span>New password (optional — leave blank to keep the current one)</span><input class="input" name="password" minlength="8" placeholder="Leave blank to keep"></label>
+      </form><p class="hint">The dealer will log in with the new email from now on. The old email stops working immediately.</p></div>`
       : `<p class="muted" style="margin-top:0">Create a login so ${esc(d.name)} can <b>view</b> the status of their own files, cards and plate numbers. The portal is view-only — they can't change, submit or download anything, and never see other dealers or your costs.</p>
       <form class="stack" data-f><label class="field"><span>Dealer email</span><input class="input" type="email" name="email" required></label>
       <label class="field"><span>Temporary password (min 8)</span><input class="input" name="password" minlength="8" value="${Math.random().toString(36).slice(2, 10)}"></label></form>`,
-    footer: d.portalEmail ? `<button class="btn" data-close>Close</button>` : `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Create login</button>`,
+    footer: d.portalEmail ? `<button class="btn" data-close>Close</button><button class="btn btn-primary" data-edit-login>Change email / password</button><button class="btn btn-primary hidden" data-update>Save changes</button>` : `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Create login</button>`,
+  });
+  m.el.querySelector("[data-edit-login]")?.addEventListener("click", (e) => {
+    m.el.querySelector("[data-edit-box]").classList.remove("hidden");
+    m.el.querySelector("[data-update]").classList.remove("hidden");
+    e.currentTarget.classList.add("hidden");
+    m.el.querySelector("[data-ef]").email.select();
+  });
+  m.el.querySelector("[data-update]")?.addEventListener("click", async (e) => {
+    const f = m.el.querySelector("[data-ef]");
+    const email = f.email.value.trim().toLowerCase(), password = f.password.value;
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast("Enter a valid email address", true);
+    if (password && password.length < 8) return toast("New password must be 8+ characters (or leave it blank)", true);
+    if (email === String(d.portalEmail).toLowerCase() && !password) return toast("Nothing to change", true);
+    try {
+      await busy(e.currentTarget, () => changeDealerLogin({ dealer: d, email, password }));
+      m.close();
+      const link = new URL("dealer.html", location.href).href.split("?")[0];
+      openModal({ title: "Login updated", body: `<p>Send the new details to <b>${esc(d.name)}</b>:</p><pre class="section" style="white-space:pre-wrap;font-size:13px">Dealer portal: ${esc(link)}\nEmail: ${esc(email)}\nPassword: ${password ? esc(password) : "(unchanged)"}</pre>`, footer: `<button class="btn" data-close>Done</button>` });
+    } catch (err) { toast(err.message || String(err), true); }
   });
   m.el.querySelector("[data-save]")?.addEventListener("click", async (e) => {
     const f = m.el.querySelector("[data-f]");

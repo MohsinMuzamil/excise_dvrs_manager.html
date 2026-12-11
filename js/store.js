@@ -158,13 +158,18 @@ export const MOVEMENTS = {
   plates_handed: { label: "Number plates handed over", dir: "out", plates: "Delivered to Client" },
 };
 
+// Fields a movement can change — saved before the change so it can be undone exactly.
+const MOVE_FIELDS = ["tracking", "fileRecovery", "cardDelivery", "docsMode", "physicalReceivedDate", "receivedFromExciseOn"];
+
 export async function recordMovement({ type, date, person, notes, recordIds }) {
   const M = MOVEMENTS[type];
   const writes = [];
   const events = [];
+  const before = {};
   recordIds.forEach((rid) => {
     const prev = getRecord(rid);
     if (!prev) return;
+    before[rid] = Object.fromEntries(MOVE_FIELDS.map((k) => [k, prev[k] === undefined ? null : structuredClone(prev[k])]));
     const r = structuredClone(prev);
     const oldT = L.tracking(r);
     let file = oldT.fileStatus, card = oldT.cardStatus, plates = oldT.platesStatus;
@@ -180,10 +185,50 @@ export async function recordMovement({ type, date, person, notes, recordIds }) {
     writes.push(...recordWrites(r));
     detectEvents(prev, r).forEach((e) => events.push({ e, id: rid }));
   });
-  const mv = stamp({ id: L.uid("mv"), type, label: M.label, dir: M.dir, date: date || L.todayISO(), person: person || "", notes: notes || "", recordIds, count: recordIds.length }, true);
+  const mv = stamp({ id: L.uid("mv"), type, label: M.label, dir: M.dir, date: date || L.todayISO(), person: person || "", notes: notes || "", recordIds, count: recordIds.length, before }, true);
   writes.push(["movements", mv]);
   await backend.putMany(writes);
   return { movement: mv, events };
+}
+
+// Undo a movement saved by mistake: every file goes back to how it was before.
+// The movement stays in the log, marked "Undone". No WhatsApp messages are sent.
+export async function undoMovement(mv) {
+  if (mv.undone) throw new Error("This movement was already undone.");
+  const M = MOVEMENTS[mv.type] || {};
+  const writes = [], skipped = [];
+  mv.recordIds.forEach((rid) => {
+    const cur = getRecord(rid);
+    if (!cur) return;
+    const r = structuredClone(cur);
+    const oldT = L.tracking(r);
+    const snap = mv.before?.[rid];
+    if (snap) {
+      MOVE_FIELDS.forEach((k) => { if (snap[k] === null) delete r[k]; else r[k] = structuredClone(snap[k]); });
+    } else {
+      // Older movement (saved before undo existed): read the change back from the file's history.
+      const back = (label) => {
+        const hit = (r.statusHistory || []).find((h) => String(h.text || "").startsWith(`${label}: `) && String(h.text).includes(" → "));
+        const m = hit && String(hit.text).replace(/\s*\(by [^)]*\)$/, "").match(new RegExp(`^${label}: (.+?) → (.+)$`));
+        return m ? { from: m[1], to: m[2] } : null;
+      };
+      const t = { ...(r.tracking || {}) };
+      if (M.file) { const b = back("File"); if (b && b.to === oldT.fileStatus) t.fileStatus = b.from; else skipped.push(r.fileId); }
+      if (M.card) { const b = back("Smart Card"); if (b && b.to === oldT.cardStatus) t.cardStatus = b.from; }
+      if (M.plates) { const b = back("Number Plates"); if (b && b.to === oldT.platesStatus) t.platesStatus = b.from; }
+      r.tracking = t;
+      if (mv.type === "returned_dealer" && r.fileRecovery?.date === mv.date) { r.fileRecovery = { ...r.fileRecovery }; delete r.fileRecovery.date; delete r.fileRecovery.receivedBy; }
+      if (mv.type === "cards_handed" && r.cardDelivery?.date === mv.date) { r.cardDelivery = { ...r.cardDelivery }; delete r.cardDelivery.date; }
+      if (["back_partner", "collected_excise"].includes(mv.type) && r.receivedFromExciseOn === mv.date) delete r.receivedFromExciseOn;
+      if (mv.type === "received_physical" && r.physicalReceivedDate === mv.date) { r.docsMode = "pic_only"; delete r.physicalReceivedDate; }
+    }
+    L.logTrackingDiff(r, oldT, L.tracking(r), who());
+    L.logStatus(r, `Undone: ${mv.label} (${L.fmtDate(mv.date)}) — recorded by mistake`, who());
+    writes.push(...recordWrites(stamp(r)));
+  });
+  writes.push(["movements", stamp({ ...mv, undone: true, undoneAt: Date.now(), undoneBy: who() })]);
+  await backend.putMany(writes);
+  return { files: mv.recordIds.length, skipped };
 }
 
 // ---------- Plate numbers ----------

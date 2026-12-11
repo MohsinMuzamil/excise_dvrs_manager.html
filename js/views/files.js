@@ -5,7 +5,7 @@ import { recordTable, bindRowOpen, S } from "./common.js";
 export const title = "Files";
 
 const TABS = [
-  ["All", "All active"], ["Stuck", "Stuck"], ["Pic Received", "1 · Pic received"], ["Sent to Partner", "2 · Sent to partner"],
+  ["All", "All active"], ["Everything", "Everything (incl. delivered)"], ["Stuck", "Stuck"], ["Pic Received", "1 · Pic received"], ["Sent to Partner", "2 · Sent to partner"],
   ["Challan Received", "3 · Challan"], ["In Excise", "4 · In Excise"], ["Back from Partner", "5 · Back"],
   ["Ready", "Ready for pickup"], ["Cards", "Cards at office"], ["Completed", "✓ Completed"],
   ["Due", "Balance due"], ["Self Submitted", "Self submitted"], ["Choice No", "Choice no."], ["Issues", "CNIC/mobile issues"],
@@ -15,6 +15,7 @@ function matches(r, tab, settings) {
   const done = L.isCompleted(r);
   switch (tab) {
     case "All": return !done;
+    case "Everything": return true;
     case "Completed": return done;
     case "Stuck": return !!L.stuckInfo(r, settings);
     case "Ready": return L.isReadyForPickup(r);

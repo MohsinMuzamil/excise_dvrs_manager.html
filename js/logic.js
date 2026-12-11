@@ -399,10 +399,10 @@ export function fileChecks(records, settings) {
     if (fee > 0 && rawPaid > fee) probs.push({ level: "error", text: `Paid ${fmtRs(rawPaid - fee)} more than the fee` });
     if (fee > 0 && cost > 0 && fee < cost) probs.push({ level: "warn", text: `Loss: fee is ${fmtRs(cost - fee)} below govt cost` });
     if (!r.submittedBySelf && num(r.partnerPaid) > cost && cost > 0) probs.push({ level: "warn", text: `Partner paid ${fmtRs(num(r.partnerPaid) - cost)} more than govt cost` });
-    const tier = wattTier(motorWatts(r.makeModel, r.motorWatts), settings);
-    if (tier) {
-      const want = rateFromWatts(tier, r.hasDealer);
-      if (num(r.govtCost) < want.govtCost) probs.push({ level: "warn", text: `Electric bike (${tier.watts}W) — govt cost ${fmtRs(r.govtCost)}, watt rate says ${fmtRs(want.govtCost)}` });
+    const w = motorWatts(r.makeModel, r.motorWatts);
+    if (w > 2000) {
+      const want = rateFromWatts(wattTier(w, settings), r.hasDealer);
+      if (num(r.govtCost) < want.govtCost) probs.push({ level: "warn", text: `Electric bike (${w}W) — govt cost ${fmtRs(r.govtCost)}, the "2000W & above" rate says ${fmtRs(want.govtCost)}` });
     }
     if (r.hasDealer && !String(r.dealerName || "").trim()) probs.push({ level: "warn", text: "Marked as dealer file but no dealer name" });
     else if (r.hasDealer && !r.dealerId) probs.push({ level: "warn", text: "Dealer not linked — file won't show in the Dealer Portal (open and save it)" });
@@ -444,13 +444,22 @@ export function rateFromCategory(cat, isDealer) {
   return { baseRate: govt + service, govtCost: actualCost, service };
 }
 
-// One rule for every vehicle: watts known → watt rate; otherwise price-list category.
+// One rule for every vehicle (same as the original system):
+//  • electric bike up to 2000W → the matching cc price-list category (1000/1200/1500/2000)
+//  • above 2000W               → the "2000W & above" watt rate in Settings
+//  • petrol / no watts         → price-list category from the make/model
 export function rateForVehicle(makeText, wattsVal, priceList, settings, isDealer) {
   const watts = motorWatts(makeText, wattsVal);
-  const tier = wattTier(watts, settings);
+  if (watts > 0 && watts <= 2000) {
+    const key = [1000, 1200, 1500, 2000].find((t) => watts <= t);
+    const cat = priceList.find((c) => c.label.toLowerCase().includes(String(key)) || c.id.toLowerCase().includes(String(key)));
+    if (cat) return { kind: "category", cat, ...rateFromCategory(cat, isDealer) };
+  }
+  const tier = watts > 2000 ? wattTier(watts, settings) : null;
   if (tier) return { kind: "watts", tier, ...rateFromWatts(tier, isDealer) };
   const cat = inferCategory(makeText, 0, priceList);
   if (cat) return { kind: "category", cat, ...rateFromCategory(cat, isDealer) };
+  if (watts > 0) { const t = wattTier(watts, settings); if (t) return { kind: "watts", tier: t, ...rateFromWatts(t, isDealer) }; }
   return null;
 }
 

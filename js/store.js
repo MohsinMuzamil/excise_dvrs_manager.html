@@ -328,7 +328,7 @@ export async function reverseDealerPayment(entry) {
 }
 
 // ---------- Partner payments ----------
-export async function payPartner({ recordIds, amount, date, method, note }) {
+export async function payPartner({ recordIds, amount, date, method, note, source }) {
   const selected = recordIds.map(getRecord).filter(Boolean);
   amount = L.num(amount);
   // Advance already with the partner is used first, then the new money.
@@ -350,42 +350,83 @@ export async function payPartner({ recordIds, amount, date, method, note }) {
   writes.push(["partnerPayments", stamp({
     id: L.uid("ppay"), partnerName: S().settings.partnerName || "Partner", date: date || L.todayISO(),
     amount, appliedAmount: applied, advanceDelta: surplus - advance, advanceUsed, method: method || "Cash",
-    note: note || auto, source: applied > 0 ? "bulk" : "advance", allocations: plan,
+    note: note || auto, source: source || (applied > 0 ? "bulk" : "advance"), allocations: plan,
   }, true)]);
   await backend.putMany(writes);
   return { plan, applied, surplus, advanceUsed };
 }
 
-// Start the partner khata fresh: forget every old partner payment and record ONE
-// opening payment = everything paid to the partner till `date`. It is applied to
-// the files owed (oldest first); anything left over becomes advance credit.
-export async function resetPartnerKhata({ amount, date, method = "Opening balance" }) {
-  if (S().partnerPayments.some((p) => p.source === "opening")) throw new Error("The partner khata was already started fresh once.");
+// ---------- Edit / delete a recorded payment ----------
+// Takes a payment's effect off its files (returns updated copies by id).
+function undoAllocations(entry, field, byId = new Map()) {
+  (entry.allocations || []).forEach((al) => {
+    const cur = byId.get(al.recordId) || (getRecord(al.recordId) && structuredClone(getRecord(al.recordId)));
+    if (!cur) return;
+    cur[field] = Math.max(0, L.num(cur[field]) - L.num(al.amount));
+    byId.set(al.recordId, cur);
+  });
+  return byId;
+}
+
+// Partner payment: change amount / date / method / note and which files it pays.
+export async function editPartnerPayment(entry, { amount, date, method, note, recordIds }) {
   amount = L.num(amount);
-  const settings = S().settings;
-  const old = [...S().partnerPayments];
-  const zeroed = S().records.map((r) => (L.num(r.partnerPaid) ? { ...r, partnerPaid: 0 } : r));
-  const owed = zeroed.filter((r) => L.isOwedToPartner(r, settings));
-  const { plan, applied, surplus } = L.planPartnerAllocation(owed, amount);
-  const byId = new Map(plan.map((a) => [a.recordId, a.amount]));
+  const byId = undoAllocations(entry, "partnerPaid");
+  const selected = (recordIds || []).map((id) => byId.get(id) || structuredClone(getRecord(id))).filter(Boolean);
+  const { plan, applied, surplus } = L.planPartnerAllocation(selected, amount);
+  plan.forEach((al) => { const r = byId.get(al.recordId) || selected.find((x) => x.id === al.recordId); r.partnerPaid = L.num(r.partnerPaid) + al.amount; byId.set(r.id, r); });
   const writes = [];
-  S().records.forEach((r) => {
-    const next = byId.get(r.id) || 0;
-    if (L.num(r.partnerPaid) === next) return;
-    const rec = structuredClone(r);
-    rec.partnerPaid = next;
-    L.logStatus(rec, `Partner khata restarted — paid on this file set to ${L.fmtRs(next)}`, who());
+  byId.forEach((rec) => {
+    L.logStatus(rec, `Partner payment of ${L.fmtDate(entry.date)} edited`, who());
     writes.push(...recordWrites(stamp(rec)));
   });
   writes.push(["partnerPayments", stamp({
-    id: L.uid("ppay"), partnerName: settings.partnerName || "Partner", date: date || L.todayISO(),
-    amount, appliedAmount: applied, advanceDelta: surplus, method, source: "opening",
-    note: `Opening balance — total paid to partner till ${L.fmtDate(date || L.todayISO())}${surplus > 0 ? ` (${L.fmtRs(surplus)} advance)` : ""}`,
-    allocations: plan,
-  }, true)]);
+    ...entry, amount, date: date || entry.date, method: method || entry.method, note: note ?? entry.note,
+    appliedAmount: applied, advanceDelta: surplus, advanceUsed: 0, allocations: plan, editedAt: Date.now(), editedBy: who(),
+  })]);
   await backend.putMany(writes);
-  for (const p of old) await backend.remove("partnerPayments", p.id);
-  return { applied, surplus, files: plan.length, removed: old.length };
+  return { applied, surplus };
+}
+
+export async function deletePartnerPayment(entry) {
+  const writes = [];
+  undoAllocations(entry, "partnerPaid").forEach((rec) => {
+    L.logStatus(rec, `Partner payment of ${L.fmtDate(entry.date)} (${L.fmtRs(entry.amount)}) deleted`, who());
+    writes.push(...recordWrites(stamp(rec)));
+  });
+  if (writes.length) await backend.putMany(writes);
+  await backend.remove("partnerPayments", entry.id);
+}
+
+// Dealer payment: change amount / date / method / note; re-applied to the
+// dealer's unpaid files oldest first, anything extra kept as credit.
+export async function editDealerPayment(entry, { amount, date, method, note }) {
+  amount = L.num(amount);
+  const byId = undoAllocations(entry, "advancePaid");
+  const recs = S().records.map((r) => byId.get(r.id) || r);
+  const { plan, extra } = entry.source === "manual_note" ? { plan: [], extra: 0 } : L.planDealerAllocation(recs, entry.dealerName, amount);
+  plan.forEach((al) => { const r = byId.get(al.recordId) || structuredClone(getRecord(al.recordId)); r.advancePaid = L.num(r.advancePaid) + al.amount; byId.set(r.id, r); });
+  const writes = [];
+  byId.forEach((rec) => {
+    L.logStatus(rec, `Dealer payment of ${L.fmtDate(entry.date)} edited`, who());
+    writes.push(...recordWrites(stamp(rec)));
+  });
+  const updated = stamp({ ...entry, amount, date: date || entry.date, method: method || entry.method, note: note ?? entry.note, allocations: plan, creditDelta: extra, editedAt: Date.now(), editedBy: who() });
+  writes.push(["dealerPayments", updated]);
+  writes.push(...accountWrite(entry.dealerName, S().dealerPayments.map((p) => (p.id === entry.id ? updated : p))));
+  await backend.putMany(writes);
+  return { extra };
+}
+
+export async function deleteDealerPayment(entry) {
+  const writes = [];
+  undoAllocations(entry, "advancePaid").forEach((rec) => {
+    L.logStatus(rec, `Dealer payment of ${L.fmtDate(entry.date)} (${L.fmtRs(entry.amount)}) deleted`, who());
+    writes.push(...recordWrites(stamp(rec)));
+  });
+  writes.push(...accountWrite(entry.dealerName, S().dealerPayments.filter((p) => p.id !== entry.id)));
+  if (writes.length) await backend.putMany(writes);
+  await backend.remove("dealerPayments", entry.id);
 }
 
 // Money paid on files beyond their govt cost → move it to advance credit so the

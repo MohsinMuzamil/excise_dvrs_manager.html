@@ -1,5 +1,5 @@
 import * as L from "../logic.js";
-import { store, can, saveDealer, deleteDealer, receiveDealerPayment, reverseDealerPayment, createDealerLogin, changeDealerLogin, dealerByName, syncDealerAccount } from "../store.js";
+import { store, can, saveDealer, deleteDealer, receiveDealerPayment, reverseDealerPayment, editDealerPayment, deleteDealerPayment, createDealerLogin, changeDealerLogin, dealerByName, syncDealerAccount } from "../store.js";
 import { esc, icon, openModal, toast, confirmBox, printHtml, busy } from "../ui.js";
 import { recordTable, bindRowOpen, S, sendDealerMessage, docHead, composeWhatsApp, dealerMobile } from "./common.js";
 
@@ -129,9 +129,9 @@ function renderLedger(el, name, params) {
       <div class="card-b flush" data-rows>${recordTable(inRange, { showDealer: false })}</div></div>
     ${money ? `<div class="card" style="margin-top:16px"><div class="card-h"><h3>Payments</h3></div><div class="card-b flush">
       ${pays.length ? `<div class="table-wrap"><table class="t"><thead><tr><th>Date</th><th>Method</th><th>Note</th><th class="num">Amount</th><th></th></tr></thead><tbody>
-      ${pays.map((p) => `<tr><td>${L.fmtDate(p.date)}</td><td>${esc(p.method)}</td><td>${esc(p.note)}${p.reversed ? ' <span class="badge b-gray">reversed</span>' : ""}<div class="cell-sub">${(p.allocations || []).map((a) => `${esc(a.fileId)} ${L.fmtRs(a.amount)}`).join(" · ")}</div></td>
+      ${pays.map((p) => `<tr><td>${L.fmtDate(p.date)}</td><td>${esc(p.method)}</td><td>${esc(p.note)}${p.reversed ? ' <span class="badge b-gray">reversed</span>' : ""}${p.editedAt ? ' <span class="badge b-gray">edited</span>' : ""}<div class="cell-sub">${(p.allocations || []).map((a) => `${esc(a.fileId)} ${L.fmtRs(a.amount)}`).join(" · ")}</div></td>
         <td class="num" style="color:${p.amount < 0 ? "var(--red)" : "inherit"}">${L.fmtRs(p.amount)}</td>
-        <td class="right">${can("admin") && !p.reversed && p.source !== "reversal" && (p.allocations || []).length ? `<button class="btn btn-sm btn-ghost" data-rev="${esc(p.id)}">Reverse</button>` : ""}</td></tr>`).join("")}
+        <td class="right" style="white-space:nowrap">${!p.reversed && p.source !== "reversal" ? `<button class="btn btn-sm btn-ghost" data-dedit="${esc(p.id)}">${icon("edit")} Edit</button>` : ""}${can("delete") && !p.reversed && p.source !== "reversal" ? `<button class="btn btn-sm btn-ghost" data-ddel="${esc(p.id)}" title="Delete">${icon("trash")}</button>` : ""}</td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty">No payments recorded.</div>`}</div></div>` : ""}`;
 
   bindRowOpen(el.querySelector("[data-rows]"));
@@ -153,6 +153,12 @@ function renderLedger(el, name, params) {
   el.querySelector("[data-pickup]")?.addEventListener("click", (e) => { e.preventDefault(); sendDealerMessage("pickup", name, ready); });
   el.querySelector("[data-pay]")?.addEventListener("click", () => payModal(name, s.totalDue, credit));
   el.querySelector("[data-statement]")?.addEventListener("click", () => printStatement(name, inRange, from, to, all, credit));
+  el.querySelectorAll("[data-dedit]").forEach((b) => (b.onclick = () => editDealerPayModal(pays.find((x) => x.id === b.dataset.dedit))));
+  el.querySelectorAll("[data-ddel]").forEach((b) => (b.onclick = async () => {
+    const p = pays.find((x) => x.id === b.dataset.ddel);
+    if (!(await confirmBox({ title: "Delete this payment?", text: `${L.fmtRs(p.amount)} on ${L.fmtDate(p.date)} will be removed and taken off the files it paid.`, okLabel: "Delete", danger: true }))) return;
+    await deleteDealerPayment(p); toast("Payment deleted");
+  }));
   el.querySelectorAll("[data-rev]").forEach((b) => (b.onclick = async () => {
     const p = pays.find((x) => x.id === b.dataset.rev);
     if (await confirmBox({ title: "Reverse payment?", text: `This removes ${L.fmtRs(p.amount)} from the files it was applied to.`, okLabel: "Reverse", danger: true })) {
@@ -236,4 +242,23 @@ export function sendDailyReport(name, all, from, to) {
     to: dealerMobile(name, all), toName: name, kind: "daily_report",
     text: L.dealerReportText(name, all, S().settings, from, to),
   });
+}
+
+function editDealerPayModal(p) {
+  const m = openModal({
+    title: `Edit payment — ${esc(p.dealerName)}`,
+    body: `<form class="grid g2" data-f>
+      <label class="field"><span>Amount (Rs.)</span><input class="input" type="number" min="0" name="amount" value="${esc(p.amount)}"></label>
+      <label class="field"><span>Date</span><input class="input" type="date" name="date" value="${esc(p.date || "")}"></label>
+      <label class="field"><span>Method</span><select class="input" name="method">${[...new Set([...L.PAY_METHODS, p.method || "Cash"])].map((x) => `<option ${x === p.method ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
+      <label class="field"><span>Note</span><input class="input" name="note" value="${esc(p.note || "")}"></label>
+      <p class="hint" style="grid-column:1/-1">${p.source === "manual_note" ? "This is a note-only payment: it does not change file balances." : "Saving re-applies the amount to this dealer's unpaid files, oldest first. Anything extra is kept as the dealer's credit."}</p></form>`,
+    footer: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Save changes</button>`,
+  });
+  m.el.querySelector("[data-save]").onclick = async (e) => {
+    const btn = e.currentTarget, f = m.el.querySelector("[data-f]");
+    if (L.num(f.amount.value) < 0) return toast("Amount can't be negative", true);
+    await busy(btn, () => editDealerPayment(p, { amount: f.amount.value, date: f.date.value, method: f.method.value, note: f.note.value }));
+    m.close(); toast("Payment updated");
+  };
 }

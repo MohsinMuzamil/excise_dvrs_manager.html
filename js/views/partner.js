@@ -1,6 +1,6 @@
 // Partner khata: govt fees owed to the DVR partner, bulk payments, statement.
 import * as L from "../logic.js";
-import { payPartner, movePartnerExtraToAdvance, resetPartnerKhata, can } from "../store.js";
+import { payPartner, movePartnerExtraToAdvance, editPartnerPayment, deletePartnerPayment, can } from "../store.js";
 import { esc, icon, toast, busy, printHtml, confirmBox, openModal } from "../ui.js";
 import { S, payBadge, docHead, composeWhatsApp } from "./common.js";
 
@@ -58,9 +58,10 @@ export function render(el, params) {
         <td>${d.files.length ? `<div class="cell-sub">${d.files.map((r) => esc(r.fileId)).join(", ")}</div>` : '<span class="faint">—</span>'}${d.payments.length ? `<div class="cell-sub">Paid: ${d.payments.map((p) => `${esc(p.method || "")} ${L.fmtRs(p.amount)}`).join(", ")}</div>` : ""}</td>
         <td class="num">${d.added ? L.fmtRs(d.added) : "—"}</td><td class="num" style="color:var(--green)">${d.paid ? L.fmtRs(d.paid) : "—"}</td><td class="num"><b>${d.close < 0 ? `${L.fmtRs(-d.close)} credit` : L.fmtRs(d.close)}</b></td></tr>`).join("")}
       </tbody></table></div>${daily.length > 15 && !dailyOpen ? `<div class="card-b" style="border-top:1px solid var(--border)"><a href="#" data-dmore>Show all ${daily.length} days</a></div>` : ""}` : `<div class="empty">No entries in this period.</div>`}</div></div>
-    <div class="card" style="margin-top:16px"><div class="card-h"><h3>Payments to partner</h3><span class="spacer"></span>${can("admin") && !partnerPayments.some((p) => p.source === "opening") ? `<button class="btn btn-sm" data-reset>Start fresh (one time only)</button>` : ""}</div><div class="card-b flush">
-      ${partnerPayments.length ? `<table class="t"><thead><tr><th>Date</th><th>Method</th><th>Note</th><th class="num">Amount</th></tr></thead><tbody>
-      ${partnerPayments.map((p) => `<tr><td>${L.fmtDate(p.date)}</td><td>${esc(p.method)}</td><td>${esc(p.note)}<div class="cell-sub">${(p.allocations || []).map((a) => `${esc(a.fileId)} ${L.fmtRs(a.amount)}`).join(" · ")}</div></td><td class="num">${L.fmtRs(p.amount)}</td></tr>`).join("")}
+    <div class="card" style="margin-top:16px"><div class="card-h"><h3>Payments to partner</h3><span class="spacer"></span></div><div class="card-b flush">
+      ${partnerPayments.length ? `<table class="t"><thead><tr><th>Date</th><th>Method</th><th>Note</th><th class="num">Amount</th><th></th></tr></thead><tbody>
+      ${[...partnerPayments].sort((a, b) => String(b.date).localeCompare(String(a.date))).map((p) => `<tr><td>${L.fmtDate(p.date)}</td><td>${esc(p.method)}</td><td>${esc(p.note)}${p.editedAt ? ' <span class="badge b-gray">edited</span>' : ""}<div class="cell-sub">${(p.allocations || []).map((a) => `${esc(a.fileId)} ${L.fmtRs(a.amount)}`).join(" · ")}</div></td><td class="num">${L.fmtRs(p.amount)}</td>
+        <td class="right" style="white-space:nowrap">${p.source === "adjust" ? "" : `<button class="btn btn-sm btn-ghost" data-pedit="${esc(p.id)}">${icon("edit")} Edit</button>`}${can("delete") ? `<button class="btn btn-sm btn-ghost" data-pdel="${esc(p.id)}" title="Delete">${icon("trash")}</button>` : ""}</td></tr>`).join("")}
       </tbody></table>` : `<div class="empty">No payments yet.</div>`}</div></div>`;
 
   const go = () => { location.hash = `#/partner?from=${el.querySelector("[data-from]").value}&to=${el.querySelector("[data-to]").value}`; };
@@ -84,7 +85,12 @@ export function render(el, params) {
     <table><thead><tr><th>Date</th><th>Files</th><th>Govt fees</th><th>Paid</th><th>Balance</th></tr></thead><tbody>
     ${daily.map((d) => `<tr><td>${L.fmtDate(d.date)}</td><td>${d.files.map((r) => esc(r.fileId)).join(", ")}</td><td>${d.added ? L.fmtRs(d.added) : ""}</td><td>${d.paid ? L.fmtRs(d.paid) : ""}</td><td>${d.close < 0 ? L.fmtRs(-d.close) + " credit" : L.fmtRs(d.close)}</td></tr>`).join("")}
     </tbody></table><div class="sign"><div>Partner signature</div><div>For ${esc(settings.providerName || "")}</div></div>`));
-  el.querySelector("[data-reset]")?.addEventListener("click", () => resetModal(acct));
+  el.querySelectorAll("[data-pedit]").forEach((b) => (b.onclick = () => editPayModal(partnerPayments.find((x) => x.id === b.dataset.pedit))));
+  el.querySelectorAll("[data-pdel]").forEach((b) => (b.onclick = async () => {
+    const p = partnerPayments.find((x) => x.id === b.dataset.pdel);
+    if (!(await confirmBox({ title: "Delete this payment?", text: `${L.fmtRs(p.amount)} on ${L.fmtDate(p.date)} will be removed and taken off the files it paid${(p.allocations || []).length ? ` (${p.allocations.map((a) => esc(a.fileId)).join(", ")})` : ""}.`, okLabel: "Delete", danger: true }))) return;
+    await deletePartnerPayment(p); toast("Payment deleted");
+  }));
   const f = el.querySelector("[data-pay]");
   f.onsubmit = async (e) => {
     e.preventDefault();
@@ -104,30 +110,41 @@ export function render(el, params) {
     <tr><th colspan="6">Credit (advance + extra paid)</th><th>${L.fmtRs(credit)}</th></tr><tr><th colspan="6">${net >= 0 ? "Net payable" : "Our credit with partner"}</th><th>${L.fmtRs(Math.abs(net))}</th></tr></tfoot></table>`);
 }
 
-function resetModal(acct) {
-  const { partnerPayments } = S();
+
+// Edit a partner payment: amount, date, method, note and the files it pays.
+function editPayModal(p) {
+  const { records, settings } = S();
+  const mine = new Map((p.allocations || []).map((a) => [a.recordId, L.num(a.amount)]));
+  // files this payment paid + every file still owed something (as if this payment didn't exist)
+  const files = records.filter((r) => L.isOwedToPartner(r, settings) || mine.has(r.id))
+    .map((r) => ({ r, due: L.partnerBreakdown({ ...r, partnerPaid: Math.max(0, L.num(r.partnerPaid) - (mine.get(r.id) || 0)) }).due }))
+    .filter((x) => x.due > 0 || mine.has(x.r.id))
+    .sort((a, b) => String(a.r.receivingDate || "").localeCompare(String(b.r.receivingDate || "")));
   const m = openModal({
-    title: "Start partner khata fresh",
-    body: `<p class="muted" style="margin-top:0">Enter the <b>total amount you have paid the partner till now</b>. The ${partnerPayments.length} old payment record(s) are removed and replaced by this one amount. It is applied to the ${acct.owedFiles.length} files owed (oldest first); anything left over becomes advance credit.</p>
-      <form class="grid g2" data-f>
-        <label class="field"><span>Total paid till now (Rs.)</span><input class="input" type="number" min="0" name="amount" required></label>
-        <label class="field"><span>As of date</span><input class="input" type="date" name="date" value="${L.todayISO()}"></label>
-      </form>
-      <div class="hint" data-prev style="margin-top:10px"></div>
-      <div class="alert amber" style="margin-top:12px">${icon("alert")}<span>This can't be undone. <a href="#/data">Download a backup</a> first if you may need the old payment list.</span></div>`,
-    footer: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-go>Start fresh</button>`,
+    title: `Edit payment — ${L.fmtDate(p.date)}`,
+    body: `<form class="stack" data-f>
+      <div class="grid g2"><label class="field"><span>Amount (Rs.)</span><input class="input" type="number" min="0" name="amount" value="${esc(p.amount)}"></label>
+        <label class="field"><span>Date</span><input class="input" type="date" name="date" value="${esc(p.date || "")}"></label>
+        <label class="field"><span>Method</span><select class="input" name="method">${[...new Set([...L.PAY_METHODS, p.method || "Cash"])].map((x) => `<option ${x === p.method ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
+        <label class="field"><span>Note</span><input class="input" name="note" value="${esc(p.note || "")}"></label></div>
+      <div class="section-t" style="margin-top:6px">Files this payment is for <span class="faint">(oldest first; anything left over becomes advance credit)</span></div>
+      <div style="max-height:260px;overflow:auto;border:1px solid var(--border);border-radius:8px">${files.length ? files.map(({ r, due }) => `<label class="check" style="display:flex;padding:6px 10px;border-bottom:1px solid var(--border)"><input type="checkbox" name="f" value="${esc(r.id)}" ${mine.has(r.id) ? "checked" : ""}>
+        <span style="flex:1">${esc(r.fileId)} <span class="faint">${esc(r.ownerName || "")}</span></span><span class="faint">due ${L.fmtRs(due)}</span></label>`).join("") : `<div class="empty" style="padding:14px">No unpaid files</div>`}</div>
+      <div class="hint" data-prev></div></form>`,
+    footer: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Save changes</button>`,
   });
   const f = m.el.querySelector("[data-f]");
-  f.oninput = () => {
-    const amt = L.num(f.amount.value);
-    const net = acct.owed - amt;
-    m.el.querySelector("[data-prev]").innerHTML = amt ? `Govt fees owed <b>${L.fmtRs(acct.owed)}</b> − paid <b>${L.fmtRs(amt)}</b> = ${net >= 0 ? `you owe <b>${L.fmtRs(net)}</b>` : `<b>${L.fmtRs(-net)}</b> advance credit with the partner`}` : "";
+  const picked = () => [...f.querySelectorAll("[name=f]:checked")].map((c) => c.value);
+  const prev = () => {
+    const sel = files.filter((x) => picked().includes(x.r.id));
+    const total = sel.reduce((s, x) => s + x.due, 0), amt = L.num(f.amount.value);
+    m.el.querySelector("[data-prev]").innerHTML = `Selected files due ${L.fmtRs(total)} · ${amt >= total ? `all paid${amt > total ? `, <b>${L.fmtRs(amt - total)}</b> advance credit` : ""}` : `<b>${L.fmtRs(total - amt)}</b> still due on them`}`;
   };
-  m.el.querySelector("[data-go]").onclick = async (e) => {
+  f.oninput = prev; f.onchange = prev; prev();
+  m.el.querySelector("[data-save]").onclick = async (e) => {
     const btn = e.currentTarget;
-    if (!f.amount.value) return toast("Enter the total paid", true);
-    const res = await busy(btn, () => resetPartnerKhata({ amount: f.amount.value, date: f.date.value }));
-    m.close();
-    toast(`Done — ${L.fmtRs(res.applied)} applied to ${res.files} file(s)${res.surplus ? `, ${L.fmtRs(res.surplus)} advance credit` : ""}`);
+    if (L.num(f.amount.value) < 0) return toast("Amount can't be negative", true);
+    await busy(btn, () => editPartnerPayment(p, { amount: f.amount.value, date: f.date.value, method: f.method.value, note: f.note.value, recordIds: picked() }));
+    m.close(); toast("Payment updated");
   };
 }

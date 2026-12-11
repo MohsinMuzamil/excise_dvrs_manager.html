@@ -228,6 +228,17 @@ export async function createDealerLogin({ dealer, email, password }) {
   return uid;
 }
 
+// Change the email (and optionally password) of a dealer's portal login.
+export async function changeDealerLogin({ dealer, email, password = "" }) {
+  const uid = dealer.portalUid
+    || S().users.find((u) => u.role === "dealer" && u.dealerId === dealer.id)?.id
+    || S().users.find((u) => u.role === "dealer" && String(u.email || "").toLowerCase() === String(dealer.portalEmail || "").toLowerCase())?.id;
+  if (!uid) throw new Error("Couldn't find this dealer's login under Users & access.");
+  const em = String(email || "").trim().toLowerCase();
+  await backend.updateLogin({ uid, email: em, password });
+  await saveDealer({ ...dealer, portalEmail: em, portalUid: uid });
+  return uid;
+}
 
 // ---------- Dealer payments ----------
 export async function receiveDealerPayment({ dealerName, amount, date, method, note, autoAllocate = true }) {

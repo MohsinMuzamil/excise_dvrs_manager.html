@@ -225,6 +225,18 @@ export const backend = {
     return uid;
   },
 
+  // Admin changes a login's email (and optionally password). Needs
+  // supabase/update-change-login.sql to have been run once.
+  async updateLogin({ uid, email, password = "" }) {
+    const { error } = await sb.rpc("admin_update_login", { p_user: uid, p_email: email, p_password: password || null });
+    if (error) {
+      if (error.code === "PGRST202" || /could not find the function/i.test(error.message || "")) {
+        throw wrap(new Error("The database needs a one-time update: run supabase/update-change-login.sql in the Supabase SQL Editor, then try again."), "needs-update");
+      }
+      throw wrap(error);
+    }
+  },
+
   listen(collections, onData, onError) {
     const stops = collections.map((name) => watch(
       name, null,

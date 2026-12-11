@@ -45,6 +45,12 @@ export const backend = {
     save(); emit("users");
     return id;
   },
+  async updateLogin({ uid, email }) {
+    const em = String(email || "").trim().toLowerCase();
+    if (Object.values(state.users).some((u) => u.id !== uid && String(u.email || "").toLowerCase() === em)) throw new Error("That email already has an account");
+    if (state.users[uid]) state.users[uid].email = em;
+    save(); emit("users");
+  },
   listen(cols, cb) {
     const entry = { cols, cb };
     listeners.push(entry);

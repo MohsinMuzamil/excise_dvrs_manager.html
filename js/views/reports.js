@@ -17,6 +17,7 @@ export function render(el, params) {
   const list = S().records.filter((r) => L.inRange(r.receivingDate, from, to)
     && (src === "all" || (src === "dealer" ? r.hasDealer : src === "direct" ? !r.hasDealer : r.submittedBySelf)));
   const t = { billed: 0, collected: 0, pending: 0, costUsed: 0, expected: 0, owed: 0, disc: 0, choice: 0 };
+  const cash = L.cashReceived(src === "all" ? S().records : list, src === "all" || src === "dealer" ? S().dealerPayments : [], from, to);
   list.forEach((r) => {
     const b = L.profitBreakdown(r), p = L.payment(r);
     t.billed += b.fee; t.collected += p.paid; t.pending += p.due; t.costUsed += b.costUsed; t.expected += b.expectedCost;
@@ -42,10 +43,10 @@ export function render(el, params) {
     </div>
     ${isRevealed() ? "" : `<div class="alert amber" style="margin-bottom:14px">Costs and profit are hidden. Use “Money hidden” at the top to show them.</div>`}
     <div class="grid g4">
-      <div class="stat"><div class="label">Billed</div><div class="value">${L.fmtRs(t.billed)}</div><div class="foot">${list.length} files · discounts ${L.fmtRs(t.disc)}</div></div>
-      <div class="stat"><div class="label">Collected</div><div class="value">${L.fmtRs(t.collected)}</div><div class="foot">Pending ${L.fmtRs(t.pending)}</div></div>
-      <div class="stat"><div class="label">Cost paid (partner / self)</div><div class="value">${priv(t.costUsed)}</div><div class="foot">Still owed to partner ${priv(t.owed)}</div></div>
-      <div class="stat"><div class="label">Net profit so far</div><div class="value" style="color:var(--green)">${priv(t.billed - t.costUsed)}</div><div class="foot">Final after partner: ${priv(t.billed - t.expected)}</div></div>
+      <div class="stat"><div class="label">Billed</div><div class="value">${L.fmtRs(t.billed)}</div><div class="foot">${list.length} files · collected on these ${L.fmtRs(t.collected)} · discounts ${L.fmtRs(t.disc)}</div></div>
+      <div class="stat"><div class="label">Cash received in period</div><div class="value">${L.fmtRs(cash.total)}</div><div class="foot">Intake ${L.fmtRs(cash.intake)} · dealers ${L.fmtRs(cash.dealer)} · handover ${L.fmtRs(cash.handover)}</div></div>
+      <div class="stat"><div class="label">Govt cost (partner / self)</div><div class="value">${priv(t.expected)}</div><div class="foot">Paid ${priv(t.costUsed)} · still owed to partner ${priv(t.owed)}</div></div>
+      <div class="stat"><div class="label">Profit</div><div class="value" style="color:var(--green)">${priv(t.billed - t.expected)}</div><div class="foot">Billed − govt cost · customers still owe ${L.fmtRs(t.pending)}</div></div>
     </div>
     <div class="grid g2" style="margin-top:16px;align-items:start">
       <div class="card"><div class="card-h"><h3>Last 6 months</h3></div><div class="card-b">
@@ -55,7 +56,7 @@ export function render(el, params) {
         <p class="hint">${isRevealed() ? "Bar height = expected profit" : "Bar height = number of files (profit hidden)"}</p></div></div>
       <div class="card"><div class="card-h"><h3>Breakdown</h3></div><div class="card-b"><dl class="kv">
         <dt>Expected govt cost</dt><dd>${priv(t.expected)}</dd><dt>Choice no. extra</dt><dd>${priv(t.choice)}</dd>
-        <dt>Avg profit / file</dt><dd>${priv(list.length ? (t.billed - t.costUsed) / list.length : 0)}</dd>
+        <dt>Avg profit / file</dt><dd>${priv(list.length ? (t.billed - t.expected) / list.length : 0)}</dd>
         <dt>Paid files</dt><dd>${list.filter((r) => L.payment(r).payStatus === "Paid").length}</dd><dt>Unpaid / partial</dt><dd>${list.filter((r) => L.payment(r).payStatus !== "Paid").length}</dd>
       </dl></div></div>
     </div>`;

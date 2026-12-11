@@ -150,12 +150,13 @@ export function openRecordForm(id = null, preset = {}) {
     $("[data-ratehint]", f).innerHTML = `${esc(source)} → <b>${esc(cat.label)}</b> · ${isDealer() ? "dealer rate (no service charge)" : `govt ${L.fmtRs(cat.govtCharges)} + service ${L.fmtRs(rr.service)}`} = <b>${L.fmtRs(rr.baseRate)}</b>`;
     recalcFee();
   };
+  // Electric bike (watts known) → watt rates from Settings; petrol → price list.
   const autoRate = (source) => {
-    const cat = L.inferCategory(val("makeModel"), val("motorWatts"), S().priceList);
-    const tier = L.wattTier(val("motorWatts"), S().settings);
-    if (cat && (!tier || tier.watts <= 2000)) return applyCategory(cat, source);
-    if (tier) {
-      const rr = L.rateFromWatts(tier, isDealer());
+    const rate = L.rateForVehicle(val("makeModel"), val("motorWatts"), S().priceList, S().settings, isDealer());
+    if (!rate) return;
+    if (rate.kind === "category") return applyCategory(rate.cat, source);
+    {
+      const tier = rate.tier, rr = rate;
       F("rateCategoryId").value = "";
       F("baseRate").value = rr.baseRate;
       F("govtCost").value = rr.govtCost;
@@ -210,8 +211,8 @@ export function openRecordForm(id = null, preset = {}) {
   f.addEventListener("change", (e) => {
     const n = e.target.name;
     if (n === "makeModel") {
-      const w = val("makeModel").match(/\b(\d{3,4})\s*w\b/i);
-      if (w && !val("motorWatts")) F("motorWatts").value = w[1];
+      const w = L.motorWatts(val("makeModel"), 0);
+      if (w && !val("motorWatts")) F("motorWatts").value = w;
       autoRate("Make/model");
     }
     if (n === "motorWatts") autoRate("Motor watts");
@@ -222,7 +223,7 @@ export function openRecordForm(id = null, preset = {}) {
     if (n === "hasDealer") {
       $("[data-dealerbox]", f).classList.toggle("hidden", !isDealer());
       const cat = S().priceList.find((c) => c.id === val("rateCategoryId"));
-      if (cat) applyCategory(cat, isDealer() ? "Dealer rate" : "Client rate"); else if (val("motorWatts")) autoRate("Motor watts");
+      if (val("motorWatts")) autoRate("Motor watts"); else if (cat) applyCategory(cat, isDealer() ? "Dealer rate" : "Client rate");
     }
     if (n === "dealerName") applyDealerDefaults();
     if (n === "hasChoiceNo") { $("[data-choicebox]", f).classList.toggle("hidden", !F("hasChoiceNo").checked); recalcFee(); }
@@ -238,7 +239,12 @@ export function openRecordForm(id = null, preset = {}) {
     const btn = ev.currentTarget;
     if (!val("ownerName")) { F("ownerName").focus(); return toast("Owner name is required", true); }
     if (!val("fileId")) return toast("File no. is required", true);
-    if (S().records.some((x) => x.id !== id && x.fileId === val("fileId"))) return toast(`File no. ${val("fileId")} already exists`, true);
+    const sameNo = (x) => String(x.fileId || "").trim().toUpperCase() === val("fileId").toUpperCase();
+    if (S().records.some((x) => x.id !== id && sameNo(x))) {
+      const taken = val("fileId");
+      if (!existing) F("fileId").value = L.nextFileId(S().records); // another staff member took it — offer the next one
+      return toast(`File no. ${taken} already exists${existing ? "" : ` — changed to ${F("fileId").value}, press Save again`}`, true);
+    }
     const { mob, cn, pending, dup } = checkFields();
     if (!mob.valid) { F("mobile").focus(); return toast(mob.error, true); }
     if (!pending && !cn.valid) { F("cnic").focus(); return toast(cn.error, true); }

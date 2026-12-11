@@ -11,7 +11,10 @@ export function render(el, params) {
   const { dealers, records } = S();
   const rows = dealers.map((d) => {
     const recs = L.dealerRecords(records, d.name);
-    return { d, recs, s: L.summarize(recs), active: recs.filter((r) => !L.isCompleted(r)).length, ready: recs.filter(L.isReadyForPickup).length };
+    const s = L.summarize(recs);
+    s.credit = L.dealerCredit(S().dealerPayments, d.name);
+    s.totalDue = s.totalDue - s.credit; // net of unused credit
+    return { d, recs, s, active: recs.filter((r) => !L.isCompleted(r)).length, ready: recs.filter(L.isReadyForPickup).length };
   }).sort((a, b) => b.s.totalDue - a.s.totalDue);
   const totalDue = rows.reduce((s, x) => s + x.s.totalDue, 0);
 
@@ -103,6 +106,7 @@ function renderLedger(el, name, params) {
   const all = L.dealerRecords(S().records, name);
   const inRange = L.dealerRecords(S().records, name, from, to);
   const s = L.summarize(all);
+  const credit = L.dealerCredit(S().dealerPayments, name);
   const ready = all.filter(L.isReadyForPickup);
   const pays = S().dealerPayments.filter((p) => String(p.dealerName).toLowerCase() === name.toLowerCase());
   const money = can("money");
@@ -116,7 +120,7 @@ function renderLedger(el, name, params) {
       <div class="stat"><div class="label">Files</div><div class="value">${all.length}</div><div class="foot">${all.filter((r) => !L.isCompleted(r)).length} active · ${esc(d.mobile || "no mobile")}</div></div>
       <div class="stat"><div class="label">Ready for pickup</div><div class="value" style="color:var(--brand)">${ready.length}</div><div class="foot">${ready.length ? `<a href="#" data-pickup>Send pickup list on WhatsApp</a>` : "—"}</div></div>
       ${money ? `<div class="stat"><div class="label">Billed / received</div><div class="value">${L.fmtRs(s.totalFee)}</div><div class="foot">${L.fmtRs(s.totalPaid)} received</div></div>
-      <div class="stat"><div class="label">Balance due</div><div class="value" style="color:var(--amber)">${L.fmtRs(s.totalDue)}</div><div class="foot">${s.unpaid} unpaid · ${s.partial} partial</div></div>` : ""}
+      <div class="stat"><div class="label">Balance due</div><div class="value" style="color:var(--amber)">${L.fmtRs(s.totalDue - credit)}</div><div class="foot">${s.unpaid} unpaid · ${s.partial} partial${credit ? ` · ${credit > 0 ? "credit" : "owes extra"} ${L.fmtRs(Math.abs(credit))}` : ""}</div></div>` : ""}
     </div>
     ${summaryPanel(name, all, params)}
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>Files</h3><span class="spacer"></span>
@@ -146,8 +150,8 @@ function renderLedger(el, name, params) {
     if (await confirmBox({ title: "Delete dealer?", text: `Remove ${esc(name)} from the directory?`, danger: true, okLabel: "Delete" })) { await deleteDealer(d.id); location.hash = "#/dealers"; }
   });
   el.querySelector("[data-pickup]")?.addEventListener("click", (e) => { e.preventDefault(); sendDealerMessage("pickup", name, ready); });
-  el.querySelector("[data-pay]")?.addEventListener("click", () => payModal(name, s.totalDue));
-  el.querySelector("[data-statement]")?.addEventListener("click", () => printStatement(name, inRange, from, to, all));
+  el.querySelector("[data-pay]")?.addEventListener("click", () => payModal(name, s.totalDue, credit));
+  el.querySelector("[data-statement]")?.addEventListener("click", () => printStatement(name, inRange, from, to, all, credit));
   el.querySelectorAll("[data-rev]").forEach((b) => (b.onclick = async () => {
     const p = pays.find((x) => x.id === b.dataset.rev);
     if (await confirmBox({ title: "Reverse payment?", text: `This removes ${L.fmtRs(p.amount)} from the files it was applied to.`, okLabel: "Reverse", danger: true })) {
@@ -156,33 +160,35 @@ function renderLedger(el, name, params) {
   }));
 }
 
-function payModal(name, due) {
+function payModal(name, due, credit = 0) {
+  credit = Math.max(0, credit);
   const m = openModal({
     title: `Receive payment — ${esc(name)}`,
     body: `<form class="grid g2" data-f>
-      <label class="field"><span>Amount *</span><input class="input" type="number" min="1" name="amount" value="${due || ""}"></label>
+      <label class="field"><span>Amount *</span><input class="input" type="number" min="0" name="amount" value="${Math.max(0, due - credit) || ""}"></label>
       <label class="field"><span>Date</span><input class="input" type="date" name="date" value="${L.todayISO()}"></label>
       <label class="field"><span>Method</span><select class="input" name="method">${L.PAY_METHODS.map((x) => `<option>${x}</option>`).join("")}</select></label>
       <label class="field"><span>Note</span><input class="input" name="note"></label>
       <label class="check" style="grid-column:1/-1"><input type="checkbox" name="auto" checked> Apply to oldest unpaid files first (recommended)</label>
+      ${credit ? `<div class="alert green" style="grid-column:1/-1"><span>${esc(name)} has <b>${L.fmtRs(credit)}</b> credit from earlier overpayments. It is used first, so you only enter the new cash received (0 = just use the credit).</span></div>` : ""}
       <div class="hint" style="grid-column:1/-1" data-preview></div></form>`,
     footer: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Record payment</button>`,
   });
   const f = m.el.querySelector("[data-f]");
   const preview = () => {
-    const { plan, extra } = L.planDealerAllocation(S().records, name, f.amount.value);
+    const { plan, extra } = L.planDealerAllocation(S().records, name, L.num(f.amount.value) + credit);
     m.el.querySelector("[data-preview]").innerHTML = f.auto.checked && plan.length
-      ? `Will apply to: ${plan.map((p) => `<b>${esc(p.fileId)}</b> ${L.fmtRs(p.amount)} (${p.outcome})`).join(", ")}${extra > 0 ? ` · <b>${L.fmtRs(extra)}</b> extra` : ""}` : "";
+      ? `Will apply to: ${plan.map((p) => `<b>${esc(p.fileId)}</b> ${L.fmtRs(p.amount)} (${p.outcome})`).join(", ")}${extra > 0 ? ` · <b>${L.fmtRs(extra)}</b> kept as credit` : ""}` : "";
   };
   f.oninput = preview; f.onchange = preview; preview();
   m.el.querySelector("[data-save]").onclick = async (e) => {
-    if (L.num(f.amount.value) <= 0) return toast("Enter an amount", true);
+    if (L.num(f.amount.value) < 0 || (L.num(f.amount.value) === 0 && !(credit && f.auto.checked))) return toast("Enter an amount", true);
     await busy(e.currentTarget, () => receiveDealerPayment({ dealerName: name, amount: f.amount.value, date: f.date.value, method: f.method.value, note: f.note.value, autoAllocate: f.auto.checked }));
     m.close(); toast("Payment recorded");
   };
 }
 
-function printStatement(name, list, from, to, all) {
+function printStatement(name, list, from, to, all, credit = 0) {
   const s = L.summarize(list);
   const prev = from ? L.summarize(all.filter((r) => r.receivingDate && r.receivingDate < from)).totalDue : 0;
   printHtml(`${docHead("Dealer Statement")}
@@ -190,7 +196,9 @@ function printStatement(name, list, from, to, all) {
     <table><thead><tr><th>#</th><th>File</th><th>Date</th><th>Owner</th><th>Vehicle</th><th>Status</th><th>Fee</th><th>Paid</th><th>Due</th></tr></thead><tbody>
     ${list.map((r, i) => { const p = L.payment(r); return `<tr><td>${i + 1}</td><td>${esc(r.fileId)}</td><td>${L.fmtDate(r.receivingDate)}</td><td>${esc(r.ownerName)}</td><td>${esc(r.makeModel)}</td><td>${esc(L.tracking(r).fileStatus)}</td><td>${L.fmtRs(p.fee)}</td><td>${L.fmtRs(p.paid)}</td><td>${L.fmtRs(p.due)}</td></tr>`; }).join("")}
     </tbody><tfoot><tr><th colspan="6">Period total (${s.count} files)</th><th>${L.fmtRs(s.totalFee)}</th><th>${L.fmtRs(s.totalPaid)}</th><th>${L.fmtRs(s.totalDue)}</th></tr>
-    ${prev ? `<tr><th colspan="8">Previous balance</th><th>${L.fmtRs(prev)}</th></tr><tr><th colspan="8">Net due</th><th>${L.fmtRs(prev + s.totalDue)}</th></tr>` : ""}</tfoot></table>
+    ${prev ? `<tr><th colspan="8">Previous balance</th><th>${L.fmtRs(prev)}</th></tr>` : ""}
+    ${credit ? `<tr><th colspan="8">${credit > 0 ? "Less: credit (advance paid)" : "Add: extra owed"}</th><th>${L.fmtRs(Math.abs(credit))}</th></tr>` : ""}
+    ${prev || credit ? `<tr><th colspan="8">Net due</th><th>${L.fmtRs(prev + s.totalDue - credit)}</th></tr>` : ""}</tfoot></table>
     <div class="sign"><div>Dealer signature</div><div>For ${esc(S().settings.providerName)}</div></div>`);
 }
 

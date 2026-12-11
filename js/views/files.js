@@ -40,7 +40,9 @@ export function render(el, params) {
     && (!q || [r.fileId, r.ownerName, r.fatherName, r.makeModel, r.plateNo, r.engineNo, r.chassisNo, r.dealerName, r.challanNo]
       .some((v) => String(v || "").toLowerCase().includes(q)) || (qd.length >= 4 && (L.digitsOnly(r.cnic).includes(qd) || L.digitsOnly(r.mobile).includes(qd)))));
 
+  const dups = L.duplicateFileIds(records);
   el.innerHTML = `
+    ${dups.length ? `<div class="alert amber" style="margin-bottom:12px">${icon("alert")}<span><b>Same file no. used twice:</b> ${dups.slice(0, 12).map((k) => `<a href="#" data-dup="${esc(k)}">${esc(k)}</a>`).join(", ")}${dups.length > 12 ? ` and ${dups.length - 12} more` : ""}. Open one of each pair and give it a new number.</span></div>` : ""}
     <div class="row wrap" style="margin-bottom:12px">
       <div class="search" style="flex:1;min-width:220px">${icon("search")}<input class="input" data-q placeholder="Search file no., name, CNIC, mobile, engine, chassis, plate…" value="${esc(query)}"></div>
       <select class="input" data-dealer style="width:220px"><option value="">All dealers & clients</option><option value="__direct" ${dealerFilter === "__direct" ? "selected" : ""}>Direct clients only</option>
@@ -60,6 +62,7 @@ export function render(el, params) {
   const qi = el.querySelector("[data-q]");
   let timer;
   qi.oninput = () => { clearTimeout(timer); timer = setTimeout(() => { query = qi.value; render(el, params); const n = el.querySelector("[data-q]"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 180); };
+  el.querySelectorAll("[data-dup]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); query = a.dataset.dup; render(el, params); }));
   el.querySelector("[data-dealer]").onchange = (e) => { dealerFilter = e.target.value; render(el, params); };
   el.querySelector("[data-new]").onclick = async () => (await import("./record-form.js")).openRecordForm();
   el.querySelector("[data-csv]").onclick = () => {

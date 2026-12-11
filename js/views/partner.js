@@ -36,12 +36,12 @@ export function render(el, params) {
       </tbody></table></div>` : `<div class="empty"><b>Nothing owed</b>Files appear here once sent to the partner.</div>`}</div>
       <div class="card-b" style="border-top:1px solid var(--border)"><form class="row wrap" data-pay>
         <b>Pay partner</b><span class="faint">${checked.size} selected · due ${L.fmtRs(selDue)}</span><span class="spacer"></span>
-        <input class="input" type="number" min="1" name="amount" placeholder="Amount" value="${selDue || ""}" style="width:130px">
+        <input class="input" type="number" min="0" name="amount" placeholder="Cash paid" value="${Math.max(0, selDue - adv) || ""}" style="width:130px">
         <input class="input" type="date" name="date" value="${L.todayISO()}" style="width:150px">
         <select class="input" name="method" style="width:140px">${L.PAY_METHODS.map((m) => `<option>${m}</option>`).join("")}</select>
         <input class="input" name="note" placeholder="Note" style="width:180px">
         <button class="btn btn-primary">Record payment</button></form>
-        <p class="hint">Applied to the selected files, oldest first. Anything left over is kept as advance credit.</p></div></div>
+        <p class="hint">Applied to the selected files, oldest first.${adv ? ` Your advance credit of <b>${L.fmtRs(adv)}</b> is used first, so enter only the new cash you pay (0 = just use the advance).` : ""} Anything left over is kept as advance credit.</p></div></div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>Payments to partner</h3></div><div class="card-b flush">
       ${partnerPayments.length ? `<table class="t"><thead><tr><th>Date</th><th>Method</th><th>Note</th><th class="num">Amount</th></tr></thead><tbody>
       ${partnerPayments.map((p) => `<tr><td>${L.fmtDate(p.date)}</td><td>${esc(p.method)}</td><td>${esc(p.note)}<div class="cell-sub">${(p.allocations || []).map((a) => `${esc(a.fileId)} ${L.fmtRs(a.amount)}`).join(" · ")}</div></td><td class="num">${L.fmtRs(p.amount)}</td></tr>`).join("")}
@@ -59,7 +59,7 @@ export function render(el, params) {
   const f = el.querySelector("[data-pay]");
   f.onsubmit = async (e) => {
     e.preventDefault();
-    if (L.num(f.amount.value) <= 0) return toast("Enter an amount", true);
+    if (L.num(f.amount.value) < 0 || (L.num(f.amount.value) === 0 && !(adv && checked.size))) return toast("Enter an amount", true);
     const res = await busy(f.querySelector("button"), () => payPartner({ recordIds: [...checked], amount: f.amount.value, date: f.date.value, method: f.method.value, note: f.note.value }));
     checked.clear();
     toast(`Paid ${L.fmtRs(res.applied)} on ${res.plan.length} file(s)${res.surplus ? ` + ${L.fmtRs(res.surplus)} advance` : ""}`);

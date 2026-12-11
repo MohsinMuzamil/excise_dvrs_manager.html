@@ -226,7 +226,11 @@ export function openRecordForm(id = null, preset = {}) {
       if (val("motorWatts")) autoRate("Motor watts"); else if (cat) applyCategory(cat, isDealer() ? "Dealer rate" : "Client rate");
     }
     if (n === "dealerName") applyDealerDefaults();
-    if (n === "hasChoiceNo") { $("[data-choicebox]", f).classList.toggle("hidden", !F("hasChoiceNo").checked); recalcFee(); }
+    if (n === "hasChoiceNo") {
+      $("[data-choicebox]", f).classList.toggle("hidden", !F("hasChoiceNo").checked);
+      if (F("hasChoiceNo").checked && !val("choiceNoCost")) F("choiceNoCost").value = L.num(S().settings.choiceNoCostDefault ?? L.DEFAULT_SETTINGS.choiceNoCostDefault);
+      recalcFee();
+    }
     if (n === "docsMode") $("[data-physwrap]", f).classList.toggle("hidden", val("docsMode") !== "physical");
     if (n === "cnicPending") checkFields();
   });

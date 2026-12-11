@@ -25,7 +25,7 @@ export function render(el) {
         <option value="on_handover" ${s.partnerOwedTrigger !== "on_receive" ? "selected" : ""}>When file is sent to partner</option>
         <option value="on_receive" ${s.partnerOwedTrigger === "on_receive" ? "selected" : ""}>As soon as file is received</option></select></label>
       ${f("stuckDaysThreshold", "Mark file as stuck after (days)", "number", 'min="0"')}
-      ${f("rateUnder2000W", "E-bike rate under 2000W (client)", "number", 'min="0"')}${f("rateAbove2000W", "E-bike rate 2000W & above (client)", "number", 'min="0"')}
+      ${f("rateUnder2000W", "E-bike rate under 2000W (client)", "number", 'min="0"')}${f("rateAbove2000W", "E-bike rate 2000W & above (client)", "number", 'min="0"')}${f("choiceNoCostDefault", "Choice number govt cost (default)", "number", 'min="0"')}
       ${f("privacyPin", "PIN to show money figures (blank = no PIN)", "password", 'inputmode="numeric" autocomplete="new-password"')}
       ${f("portalBaseUrl", "Customer tracking page address (optional)", "url", 'placeholder="https://yourname.github.io/excise-dvrs/track.html"')}
     </div></div>
@@ -50,7 +50,7 @@ export function render(el) {
     const d = Object.fromEntries(new FormData(form).entries());
     const next = { ...s };
     Object.entries(d).forEach(([k, v]) => { if (!k.startsWith("tpl_")) next[k] = v; });
-    ["stuckDaysThreshold", "rateUnder2000W", "rateAbove2000W"].forEach((k) => (next[k] = L.num(next[k])));
+    ["stuckDaysThreshold", "rateUnder2000W", "rateAbove2000W", "choiceNoCostDefault"].forEach((k) => (next[k] = L.num(next[k])));
     next.waAuto = form.waAuto.checked;
     next.waTemplates = Object.fromEntries(Object.keys(EVENTS).map((k) => [k, d[`tpl_${k}`]]));
     await busy(form.querySelector("button"), () => saveSettings(next));

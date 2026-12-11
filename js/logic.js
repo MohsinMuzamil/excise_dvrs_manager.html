@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS = {
   urduName: "موحسن مزمل",
   rateUnder2000W: 12000,
   rateAbove2000W: 16000,
+  choiceNoCostDefault: 1500, // govt cost of a choice (special) number
   partnerName: "",
   partnerMobile: "",
   partnerOwedTrigger: "on_handover",
@@ -287,6 +288,35 @@ export function partnerAdvance(partnerPayments) {
   return Math.max(0, Math.round((partnerPayments || []).reduce((s, p) => s + num(p?.advanceDelta), 0)));
 }
 
+// Whole partner account in one place. Money paid on a file beyond its govt cost
+// (e.g. the cost was lowered after paying) is NOT lost: it counts as credit.
+export function partnerAccount(records, partnerPayments, settings, from = "", to = "") {
+  const owedFiles = records.filter((r) => isOwedToPartner(r, settings) && inRange(r.receivingDate, from, to));
+  let owed = 0, paidOnFiles = 0, due = 0;
+  owedFiles.forEach((r) => { const b = partnerBreakdown(r); owed += b.owed; paidOnFiles += b.paid; due += b.due; });
+  const extraFiles = records.map((r) => {
+    const counted = isOwedToPartner(r, settings) ? totalCost(r) : 0;
+    const extra = Math.max(0, num(r.partnerPaid) - counted);
+    return { rec: r, paid: num(r.partnerPaid), cost: counted, extra, why: counted ? "paid more than govt cost" : r.submittedBySelf ? "file is marked self-submitted" : "file is not sent to partner (status)" };
+  }).filter((x) => x.extra > 0);
+  const extra = extraFiles.reduce((s, x) => s + x.extra, 0);
+  const advance = partnerAdvance(partnerPayments);
+  const totalPaid = (partnerPayments || []).reduce((s, p) => s + num(p?.amount), 0);
+  const credit = advance + extra;
+  return { owedFiles, owed, paidOnFiles, due, extraFiles, extra, advance, credit, totalPaid, net: due - credit };
+}
+
+// Day-by-day partner khata: govt fees added (by file date) and payments made.
+export function partnerDaily(records, partnerPayments, settings) {
+  const days = new Map();
+  const day = (d) => { if (!days.has(d)) days.set(d, { date: d, files: [], added: 0, payments: [], paid: 0 }); return days.get(d); };
+  records.filter((r) => isOwedToPartner(r, settings)).forEach((r) => { const d = day(r.receivingDate || "—"); d.files.push(r); d.added += totalCost(r); });
+  (partnerPayments || []).forEach((p) => { if (!num(p?.amount)) return; const d = day(p.date || "—"); d.payments.push(p); d.paid += num(p.amount); });
+  let bal = 0;
+  return [...days.values()].sort((a, b) => String(a.date).localeCompare(String(b.date)) || 0)
+    .map((d) => { const open = bal; bal += d.added - d.paid; return { ...d, open, close: bal }; });
+}
+
 // A dealer's unused credit (overpayments), same idea as partnerAdvance.
 export function dealerCredit(dealerPayments, dealerName) {
   const key = String(dealerName || "").trim().toLowerCase();
@@ -320,6 +350,7 @@ export function cashEntries(records, dealerPayments, partnerPayments) {
   });
   (partnerPayments || []).forEach((p) => {
     const amt = num(p?.amount);
+    if (p?.source === "opening") return; // khata restart: past money, not cash paid that day
     if (amt && p.date) out.push({ date: p.date, kind: "partner", label: `Paid to partner${p.method ? ` (${p.method})` : ""}${p.note ? ` — ${p.note}` : ""}`, in: 0, out: amt });
   });
   return out.sort((a, b) => String(a.date).localeCompare(String(b.date)));

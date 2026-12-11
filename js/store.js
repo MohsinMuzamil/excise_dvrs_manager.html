@@ -356,6 +356,62 @@ export async function payPartner({ recordIds, amount, date, method, note }) {
   return { plan, applied, surplus, advanceUsed };
 }
 
+// Start the partner khata fresh: forget every old partner payment and record ONE
+// opening payment = everything paid to the partner till `date`. It is applied to
+// the files owed (oldest first); anything left over becomes advance credit.
+export async function resetPartnerKhata({ amount, date, method = "Opening balance" }) {
+  if (S().partnerPayments.some((p) => p.source === "opening")) throw new Error("The partner khata was already started fresh once.");
+  amount = L.num(amount);
+  const settings = S().settings;
+  const old = [...S().partnerPayments];
+  const zeroed = S().records.map((r) => (L.num(r.partnerPaid) ? { ...r, partnerPaid: 0 } : r));
+  const owed = zeroed.filter((r) => L.isOwedToPartner(r, settings));
+  const { plan, applied, surplus } = L.planPartnerAllocation(owed, amount);
+  const byId = new Map(plan.map((a) => [a.recordId, a.amount]));
+  const writes = [];
+  S().records.forEach((r) => {
+    const next = byId.get(r.id) || 0;
+    if (L.num(r.partnerPaid) === next) return;
+    const rec = structuredClone(r);
+    rec.partnerPaid = next;
+    L.logStatus(rec, `Partner khata restarted — paid on this file set to ${L.fmtRs(next)}`, who());
+    writes.push(...recordWrites(stamp(rec)));
+  });
+  writes.push(["partnerPayments", stamp({
+    id: L.uid("ppay"), partnerName: settings.partnerName || "Partner", date: date || L.todayISO(),
+    amount, appliedAmount: applied, advanceDelta: surplus, method, source: "opening",
+    note: `Opening balance — total paid to partner till ${L.fmtDate(date || L.todayISO())}${surplus > 0 ? ` (${L.fmtRs(surplus)} advance)` : ""}`,
+    allocations: plan,
+  }, true)]);
+  await backend.putMany(writes);
+  for (const p of old) await backend.remove("partnerPayments", p.id);
+  return { applied, surplus, files: plan.length, removed: old.length };
+}
+
+// Money paid on files beyond their govt cost → move it to advance credit so the
+// next partner payment uses it up.
+export async function movePartnerExtraToAdvance(recordIds) {
+  const acct = L.partnerAccount(S().records, S().partnerPayments, S().settings);
+  const list = acct.extraFiles.filter((x) => recordIds.includes(x.rec.id));
+  if (!list.length) return 0;
+  const writes = [];
+  list.forEach(({ rec: r, extra }) => {
+    const rec = structuredClone(r);
+    rec.partnerPaid = Math.max(0, L.num(rec.partnerPaid) - extra);
+    L.logStatus(rec, `Partner: extra ${L.fmtRs(extra)} paid on this file moved to advance credit`, who());
+    writes.push(...recordWrites(stamp(rec)));
+  });
+  const total = list.reduce((s, x) => s + x.extra, 0);
+  writes.push(["partnerPayments", stamp({
+    id: L.uid("ppay"), partnerName: S().settings.partnerName || "Partner", date: L.todayISO(),
+    amount: 0, appliedAmount: 0, advanceDelta: total, method: "Adjustment", source: "adjust",
+    note: `Extra paid moved to advance: ${list.map((x) => `${x.rec.fileId} ${L.fmtRs(x.extra)}`).join(", ")}`,
+    allocations: list.map((x) => ({ recordId: x.rec.id, fileId: x.rec.fileId, ownerName: x.rec.ownerName, amount: -x.extra, outcome: "Moved to advance" })),
+  }, true)]);
+  await backend.putMany(writes);
+  return total;
+}
+
 // ---------- Messages ----------
 export async function logMessage({ kind, to, toName, text, recordIds = [] }) {
   const writes = [["messageHistory", stamp({ id: L.uid("msg"), kind, to, toName, text, recordIds, sentAt: L.nowStamp() }, true)]];

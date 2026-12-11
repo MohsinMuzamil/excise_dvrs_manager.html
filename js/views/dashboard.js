@@ -21,7 +21,7 @@ export function render(el) {
   const needBackup = can("admin") && !settings.autoBackupOn && (backupDays === null || backupDays > 7);
   const net = records.reduce((s, r) => s + L.profitBreakdown(r).finalProfit, 0); // fee − govt cost
   const partnerDue = records.filter((r) => L.isOwedToPartner(r, settings)).reduce((s, r) => s + L.partnerBreakdown(r).due, 0);
-  const partnerNet = Math.max(0, partnerDue - L.partnerAdvance(partnerPayments));
+  const partnerNet = Math.max(0, L.partnerAccount(records, partnerPayments, settings).net);
   const receivedToday = records.filter((r) => r.receivingDate === today).length;
   const deliveredToday = records.filter((r) => (r.fileRecovery?.date || r.cardDelivery?.date) === today).length;
   const issues = records.filter((r) => L.dataIssues(r).length).length;

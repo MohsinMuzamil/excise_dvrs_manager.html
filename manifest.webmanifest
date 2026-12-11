@@ -1,0 +1,17 @@
+{
+  "name": "Excise DVR Services",
+  "short_name": "Excise DVR",
+  "description": "Dealer portal and office system for Excise DVR Services",
+  "id": "./dealer.html?app=1",
+  "start_url": "./dealer.html?app=1",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f1c2a",
+  "theme_color": "#0f1c2a",
+  "icons": [
+    { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -43,14 +43,16 @@ function authLayout(inner) {
 }
 
 function showLogin(msg = "") {
-  authLayout(`<h1>Sign in</h1><p class="muted" style="margin:0 0 20px">Staff login for the office system.</p>
+  authLayout(`<div class="brand" style="padding:0 0 18px"><div class="brand-mark">DVR</div><div><div class="brand-name" style="color:inherit">Excise DVR Services</div><div class="brand-sub">Office system</div></div></div>
+    <h1>Office staff / Admin sign in</h1><p class="muted" style="margin:0 0 20px">Admin, Officer and Data entry accounts.</p>
     ${msg ? `<div class="alert red" style="margin-bottom:14px">${esc(msg)}</div>` : ""}
     <form class="stack" data-login>
       <label class="field"><span>Email</span><input class="input" type="email" name="email" required autocomplete="username"></label>
       <label class="field"><span>Password</span><input class="input" type="password" name="password" required autocomplete="current-password"></label>
       <button class="btn btn-primary" style="width:100%;height:40px">Sign in</button>
     </form>
-    <p style="margin-top:14px;font-size:13px"><a href="#" data-forgot>Forgot password?</a> · <a href="dealer.html">Dealer portal</a></p>`);
+    <p style="margin-top:14px;font-size:13px"><a href="#" data-forgot>Forgot password?</a></p>
+    <a class="btn" style="width:100%;height:40px;justify-content:center;margin-top:8px" href="dealer.html${location.search}">← Back to dealer login</a>`);
   const f = root.querySelector("[data-login]");
   f.onsubmit = async (e) => {
     e.preventDefault();
@@ -208,7 +210,7 @@ backend.onAuth(async (user) => {
   const p = user.profile;
   if (!p) return showMessage("No access yet", "Your login works, but the admin has not given this account access. Ask the admin to add you under <b>Users & access</b>.");
   if (p.active === false) return showMessage("Account disabled", "This account has been disabled by the admin.");
-  if (p.role === "dealer") { location.href = "dealer.html"; return; }
+  if (p.role === "dealer") { location.href = "dealer.html" + location.search; return; }
   const firstStart = !store.user || store.user.uid !== user.uid || role() !== p.role;
   store.user = user;
   if (firstStart) { start(backend, user); renderShell(); }

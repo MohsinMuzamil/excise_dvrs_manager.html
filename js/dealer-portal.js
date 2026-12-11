@@ -9,6 +9,9 @@ import { fmtDate, fmtRs, FILE_STEPS } from "./logic.js";
 
 const { backend } = DEMO_MODE ? await import("./backend-demo.js") : await import("./backend-supabase.js");
 const root = document.getElementById("app");
+// Keep ?demo=1 / ?app=1 when moving between the dealer and staff screens.
+const keepQuery = () => { const q = new URLSearchParams(location.search); const out = new URLSearchParams(); ["demo", "app"].forEach((k) => q.has(k) && out.set(k, q.get(k) || "1")); const s = out.toString(); return s ? `?${s}` : ""; };
+const staffUrl = () => `./index.html${keepQuery()}`;
 let me = null, files = [], account = null, tab = "pending", q = "", unsub = null;
 
 const CARD_STEPS = ["Not Yet Issued", "In Excise", "In Transit (Post)", "Received at Office", "Delivered to Client"];
@@ -43,7 +46,11 @@ function showLogin(msg = "") {
       <form class="stack" data-f><label class="field"><span>Email</span><input class="input" type="email" name="email" required autocomplete="username"></label>
         <label class="field"><span>Password</span><input class="input" type="password" name="password" required autocomplete="current-password"></label>
         <button class="btn btn-primary" style="width:100%;height:40px">Sign in</button></form>
-      <p style="font-size:13px;margin-bottom:0"><a href="#" data-forgot>Forgot password?</a></p></div></div></div>`;
+      <p style="font-size:13px;margin-bottom:0"><a href="#" data-forgot>Forgot password?</a></p></div></div>
+      <div style="max-width:400px;margin:22px auto 0;text-align:center">
+        <div class="faint" style="font-size:12.5px;margin-bottom:8px">Office staff?</div>
+        <a class="btn" style="width:100%;height:40px;justify-content:center" href="${staffUrl()}">${icon("users")} Office staff / Admin login</a>
+      </div></div>`;
   const f = root.querySelector("[data-f]");
   f.onsubmit = async (e) => {
     e.preventDefault();
@@ -152,7 +159,7 @@ backend.onAuth((user) => {
   if (!user) return showLogin();
   if (!user.profile || user.profile.active === false) return showLogin("This account does not have dealer portal access.");
   if (user.profile.role !== "dealer") {
-    root.innerHTML = `<div class="center-screen"><div class="card" style="max-width:420px"><div class="card-b"><h2>Staff account</h2><p class="muted">This page is for dealers. Staff use the main system.</p><a class="btn btn-primary" href="./">Open office system</a></div></div></div>`;
+    location.replace(staffUrl()); // staff → straight to the office system
     return;
   }
   me = user;

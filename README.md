@@ -117,6 +117,19 @@ Every Sunday night GitHub downloads all your data, locks it with a password, and
 **To restore:** *Data & backup → Import* → choose the `.encrypted.json` file → type the backup password → *Import now*.
 GitHub pauses scheduled jobs in public repos after 60 days with no commits — it emails you first; click *Enable workflow* in the Actions tab to resume.
 
+## 7b. Android app
+
+The app opens with the **dealer login**; **Office staff / Admin login** is the button at the bottom. Everything comes from the live website, so every update you push shows up in the app automatically — no new APK needed.
+
+**Option A — install from Chrome (instant, no APK):** on the phone open `https://<you>.github.io/<repo>/dealer.html` in Chrome → ⋮ menu → **Add to Home screen / Install app**.
+
+**Option B — real APK file (to share on WhatsApp):**
+1. Repo → **Actions → Build Android app → Run workflow** (it also runs by itself when `android-app/` changes). Takes ~5 minutes.
+2. Open the finished run → **Artifacts → Excise-DVR-app** → download → unzip → `Excise-DVR-<number>.apk`.
+3. Send the APK to the phone → tap it → allow **Install unknown apps** → Install. Newer builds install over the old one as an update.
+
+Notes: if you rename the repo, change the address in `android-app/capacitor.config.json` (`server.url`) and `android-app/www/index.html`. Printing and downloading backup/CSV files work best from Chrome on a computer. The APK is signed with `android-app/keystore/app-debug.keystore` (fine for your own staff and dealers; for the Play Store you'd need your own private key).
+
 ## 8. Files
 
 ```
@@ -132,6 +145,8 @@ js/events.js        WhatsApp events + dealer-portal data
 js/views/*.js       one file per section (cashbook.js, checks.js, …)
 js/backup-crypto.js password lock for backup files
 .github/workflows/weekly-backup.yml + .github/backup/backup.mjs   weekly email backup
+manifest.webmanifest + assets/icon-*.png   "Install app" on phones
+android-app/ + .github/workflows/android-apk.yml   Android APK (built by GitHub)
 supabase/schema.sql tables + security rules (run once)
 supabase/update-change-login.sql  adds "change login email" to an existing database (run once)
 ```
